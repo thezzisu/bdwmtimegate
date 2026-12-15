@@ -11,7 +11,6 @@ import (
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -28,9 +27,7 @@ import (
 )
 
 const (
-	DefaultRepo      = "thezzisu/bdwmtimegate"
-	DefaultBaseURL   = "https://github.com/" + DefaultRepo
-	defaultAPIBase   = "https://api.github.com"
+	DefaultBaseURL   = "https://github.com/thezzisu/bdwmtimegate"
 	maxChecksumBytes = 1 << 20   // 1 MiB
 	maxArchiveBytes  = 256 << 20 // 256 MiB
 	maxBinaryBytes   = 256 << 20 // 256 MiB
@@ -45,8 +42,6 @@ type Options struct {
 	CheckOnly      bool
 	Force          bool
 	BaseURL        string
-	APIBaseURL     string
-	Token          string // optional GitHub token for private repositories
 	GOOS           string
 	GOARCH         string
 	Executable     string
@@ -101,24 +96,12 @@ func normalizeTag(raw string) (string, error) {
 	return s, nil
 }
 
-type ghRelease struct {
-	TagName string `json:"tag_name"`
-	Assets  []struct {
-		Name string `json:"name"`
-		URL  string `json:"url"`
-	} `json:"assets"`
-}
-
 // Run checks for and optionally installs a bdwmtimegate release.
 func Run(ctx context.Context, opts Options) (Result, error) {
 	if opts.BaseURL == "" {
 		opts.BaseURL = DefaultBaseURL
 	}
 	opts.BaseURL = strings.TrimRight(opts.BaseURL, "/")
-	if opts.APIBaseURL == "" {
-		opts.APIBaseURL = defaultAPIBase
-	}
-	opts.APIBaseURL = strings.TrimRight(opts.APIBaseURL, "/")
 	if opts.GOOS == "" {
 		opts.GOOS = runtime.GOOS
 	}
@@ -136,29 +119,11 @@ func Run(ctx context.Context, opts Options) (Result, error) {
 
 	var (
 		targetTag string
-		apiRel    *ghRelease
 		err       error
 	)
 	explicitVersion := strings.TrimSpace(opts.TargetVersion) != ""
-	useAPI := strings.TrimSpace(opts.Token) != "" && repoSlugFromBaseURL(opts.BaseURL) != ""
-
 	if explicitVersion {
 		targetTag, err = normalizeTag(opts.TargetVersion)
-		if err != nil {
-			return Result{}, err
-		}
-		if useAPI {
-			apiRel, err = fetchReleaseAPI(ctx, client, opts.APIBaseURL, repoSlugFromBaseURL(opts.BaseURL), targetTag, opts.Token, opts.CurrentVersion)
-			if err != nil {
-				return Result{}, err
-			}
-		}
-	} else if useAPI {
-		apiRel, err = fetchReleaseAPI(ctx, client, opts.APIBaseURL, repoSlugFromBaseURL(opts.BaseURL), "", opts.Token, opts.CurrentVersion)
-		if err != nil {
-			return Result{}, err
-		}
-		targetTag, err = normalizeTag(apiRel.TagName)
 		if err != nil {
 			return Result{}, err
 		}
@@ -210,25 +175,8 @@ func Run(ctx context.Context, opts Options) (Result, error) {
 		mode = st.Mode().Perm() | 0o100
 	}
 
-	var checksumsURL, archiveURL string
-	var apiAssetDownload bool
-	if apiRel != nil {
-		checksumsURL = findAssetAPIURL(apiRel, "checksums.txt")
-		archiveURL = findAssetAPIURL(apiRel, asset.archiveName)
-		if checksumsURL == "" {
-			return Result{}, errors.New("release does not contain checksums.txt")
-		}
-		if archiveURL == "" {
-			return Result{}, fmt.Errorf("release does not contain %s", asset.archiveName)
-		}
-		apiAssetDownload = true
-	} else {
-		downloadBase := opts.BaseURL + "/releases/download/" + url.PathEscape(targetTag)
-		checksumsURL = downloadBase + "/checksums.txt"
-		archiveURL = downloadBase + "/" + url.PathEscape(asset.archiveName)
-	}
-
-	expectedDigest, err := fetchExpectedSHA256(ctx, client, checksumsURL, asset.archiveName, opts.CurrentVersion, opts.Token, apiAssetDownload)
+	downloadBase := opts.BaseURL + "/releases/download/" + url.PathEscape(targetTag)
+	expectedDigest, err := fetchExpectedSHA256(ctx, client, downloadBase+"/checksums.txt", asset.archiveName, opts.CurrentVersion)
 	if err != nil {
 		return Result{}, err
 	}
@@ -240,7 +188,7 @@ func Run(ctx context.Context, opts Options) (Result, error) {
 	defer os.RemoveAll(tmpDir)
 
 	archivePath := filepath.Join(tmpDir, asset.archiveName)
-	if err := downloadAndVerify(ctx, client, archiveURL, archivePath, expectedDigest, opts.CurrentVersion, opts.Token, apiAssetDownload); err != nil {
+	if err := downloadAndVerify(ctx, client, downloadBase+"/"+url.PathEscape(asset.archiveName), archivePath, expectedDigest, opts.CurrentVersion); err != nil {
 		return Result{}, err
 	}
 
@@ -277,93 +225,6 @@ func Run(ctx context.Context, opts Options) (Result, error) {
 	return res, nil
 }
 
-func repoSlugFromBaseURL(baseURL string) string {
-	u, err := url.Parse(baseURL)
-	if err != nil || !strings.EqualFold(u.Host, "github.com") {
-		return ""
-	}
-	parts := strings.Split(strings.Trim(u.Path, "/"), "/")
-	if len(parts) != 2 || parts[0] == "" || parts[1] == "" {
-		return ""
-	}
-	return parts[0] + "/" + parts[1]
-}
-
-func fetchReleaseAPI(ctx context.Context, client *http.Client, apiBase, repoSlug, tag, token, currentVersion string) (*ghRelease, error) {
-	var endpoint string
-	if tag == "" {
-		endpoint = apiBase + "/repos/" + repoSlug + "/releases/latest"
-	} else {
-		endpoint = apiBase + "/repos/" + repoSlug + "/releases/tags/" + url.PathEscape(tag)
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
-	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("User-Agent", userAgent(currentVersion))
-	req.Header.Set("Accept", "application/vnd.github+json")
-	if token != "" {
-		req.Header.Set("Authorization", "Bearer "+token)
-	}
-	resp, err := client.Do(req)
-	if err != nil {
-		return nil, fmt.Errorf("query GitHub release API: %w", err)
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("query GitHub release API: HTTP %d from %s", resp.StatusCode, endpoint)
-	}
-	var rel ghRelease
-	if err := json.NewDecoder(io.LimitReader(resp.Body, 4<<20)).Decode(&rel); err != nil {
-		return nil, fmt.Errorf("decode GitHub release API response: %w", err)
-	}
-	return &rel, nil
-}
-
-func findAssetAPIURL(rel *ghRelease, name string) string {
-	for _, a := range rel.Assets {
-		if a.Name == name {
-			return a.URL
-		}
-	}
-	return ""
-}
-
-// doAssetGet performs a GET for a release asset. When downloading via the
-// GitHub API with a token, it strips Authorization on cross-host redirects so
-// the bearer token is never forwarded to external object storage hosts.
-func doAssetGet(ctx context.Context, client *http.Client, rawURL, currentVersion, token string, apiAsset bool) (*http.Response, error) {
-	c := *client
-	if apiAsset && token != "" {
-		origHost := ""
-		if u, err := url.Parse(rawURL); err == nil {
-			origHost = strings.ToLower(u.Host)
-		}
-		c.CheckRedirect = func(req *http.Request, via []*http.Request) error {
-			if len(via) >= 10 {
-				return errors.New("stopped after 10 redirects")
-			}
-			if strings.ToLower(req.URL.Host) != origHost {
-				req.Header.Del("Authorization")
-				req.Header.Del("Accept")
-			}
-			return nil
-		}
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
-	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("User-Agent", userAgent(currentVersion))
-	if apiAsset {
-		req.Header.Set("Accept", "application/octet-stream")
-		if token != "" {
-			req.Header.Set("Authorization", "Bearer "+token)
-		}
-	}
-	return c.Do(req)
-}
-
 func resolveLatestTag(ctx context.Context, client *http.Client, baseURL, currentVersion string) (string, error) {
 	noRedirectClient := *client
 	noRedirectClient.CheckRedirect = func(*http.Request, []*http.Request) error {
@@ -388,7 +249,7 @@ func resolveLatestTag(ctx context.Context, client *http.Client, baseURL, current
 	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
 
 	if resp.StatusCode < 300 || resp.StatusCode >= 400 {
-		return "", fmt.Errorf("check latest release: unexpected HTTP %d from %s (if repository is private, set GH_TOKEN)", resp.StatusCode, latestURL)
+		return "", fmt.Errorf("check latest release: unexpected HTTP %d from %s", resp.StatusCode, latestURL)
 	}
 	loc := resp.Header.Get("Location")
 	if loc == "" {
@@ -409,8 +270,14 @@ func resolveLatestTag(ctx context.Context, client *http.Client, baseURL, current
 	return normalizeTag(rawTag)
 }
 
-func fetchExpectedSHA256(ctx context.Context, client *http.Client, checksumsURL, archiveName, currentVersion, token string, apiAsset bool) ([]byte, error) {
-	resp, err := doAssetGet(ctx, client, checksumsURL, currentVersion, token, apiAsset)
+func fetchExpectedSHA256(ctx context.Context, client *http.Client, checksumsURL, archiveName, currentVersion string) ([]byte, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, checksumsURL, nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("User-Agent", userAgent(currentVersion))
+
+	resp, err := client.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("download checksums.txt: %w", err)
 	}
@@ -442,8 +309,14 @@ func fetchExpectedSHA256(ctx context.Context, client *http.Client, checksumsURL,
 	return nil, fmt.Errorf("checksum entry not found for %s", archiveName)
 }
 
-func downloadAndVerify(ctx context.Context, client *http.Client, archiveURL, destPath string, expectedDigest []byte, currentVersion, token string, apiAsset bool) error {
-	resp, err := doAssetGet(ctx, client, archiveURL, currentVersion, token, apiAsset)
+func downloadAndVerify(ctx context.Context, client *http.Client, archiveURL, destPath string, expectedDigest []byte, currentVersion string) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, archiveURL, nil)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("User-Agent", userAgent(currentVersion))
+
+	resp, err := client.Do(req)
 	if err != nil {
 		return fmt.Errorf("download release archive: %w", err)
 	}

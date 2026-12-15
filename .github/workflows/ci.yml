@@ -48,6 +48,8 @@ jobs:
             runner: macos-latest
           - target: linux-x86_64
             runner: ubuntu-24.04
+          - target: linux-arm64
+            runner: ubuntu-24.04-arm
           - target: windows-x86_64
             runner: windows-latest
     steps:

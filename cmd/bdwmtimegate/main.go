@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"errors"
-	"flag"
 	"fmt"
 	"io"
 	"log"
@@ -11,6 +10,8 @@ import (
 	"os"
 	"os/signal"
 	"syscall"
+
+	flag "github.com/spf13/pflag"
 
 	"github.com/thezzisu/bdwmtimegate/internal/app"
 	"github.com/thezzisu/bdwmtimegate/internal/config"
@@ -27,7 +28,7 @@ func main() {
 		switch os.Args[1] {
 		case "upgrade", "update":
 			os.Exit(runUpgrade(os.Args[2:]))
-		case "version", "--version", "-version":
+		case "version":
 			fmt.Printf("bdwmtimegate %s\n", version)
 			return
 		}
@@ -47,7 +48,7 @@ func main() {
 	flag.BoolVar(&cfg.SwitchAccount, "switch-account", false, "Direct mode: skip vault auto-resume and open fresh login prompt")
 	flag.StringVar(&cfg.SSHAddr, "ssh", envOr("BDWMTIMEGATE_SSH_ADDR", cfg.SSHAddr), "Gateway mode SSH listen address (empty to disable)")
 	flag.StringVar(&cfg.TelnetAddr, "telnet", envOr("BDWMTIMEGATE_TELNET_ADDR", cfg.TelnetAddr), "Gateway mode Telnet listen address")
-	flag.BoolVar(&cfg.EnableTelnet, "enable-telnet", cfg.EnableTelnet, "Gateway mode: enable Telnet listener (loopback-only unless -allow-remote-telnet)")
+	flag.BoolVar(&cfg.EnableTelnet, "enable-telnet", cfg.EnableTelnet, "Gateway mode: enable Telnet listener (loopback-only unless --allow-remote-telnet)")
 	flag.BoolVar(&cfg.AllowRemoteTelnet, "allow-remote-telnet", false, "Gateway mode: allow non-loopback Telnet bind (insecure; not recommended)")
 	flag.BoolVar(&cfg.LegacySSH, "legacy-ssh", cfg.LegacySSH, "Gateway mode: enable legacy SSH2 KEX/cipher compatibility for FTerm/CTerm/FQTerm/Welly")
 	flag.StringVar(&cfg.DataDir, "data-dir", envOr("BDWMTIMEGATE_DATA_DIR", cfg.DataDir), "Directory for host keys and encrypted vault")
@@ -60,7 +61,7 @@ func main() {
 	flag.StringVar(&cfg.ResolveAddr, "resolve", os.Getenv("BDWMTIMEGATE_RESOLVE"), "Optional upstream TCP address override (e.g. 115.27.246.66:443) keeping strict TLS verification")
 	flag.BoolVar(&cfg.SkipIntro, "skip-intro", false, "Skip classic PKU gate welcome art and Top-10 intro screens on login")
 	flag.StringVar(&cfg.LogFile, "log-file", envOr("BDWMTIMEGATE_LOG_FILE", ""), "Optional log file path (direct mode silences stderr logs unless set)")
-	flag.BoolVar(&showVersion, "version", false, "Print version and exit")
+	flag.BoolVarP(&showVersion, "version", "v", false, "Print version and exit")
 	flag.Usage = func() {
 		fmt.Fprintln(os.Stderr, "Usage:")
 		fmt.Fprintln(os.Stderr, "  bdwmtimegate [flags]           Start retro PKU BDWM Term (default: direct local terminal)")
@@ -78,7 +79,7 @@ func main() {
 	}
 
 	cfg.Mode = config.Mode(modeStr)
-	if cfg.Mode == config.ModeServer && !flagPassed("enable-telnet") {
+	if cfg.Mode == config.ModeServer && !flag.CommandLine.Changed("enable-telnet") {
 		// In server mode, default Telnet off so plaintext passwords never cross the network accidentally.
 		cfg.EnableTelnet = false
 	}
@@ -129,7 +130,7 @@ func main() {
 	if cfg.Mode == config.ModeDirect {
 		if err := runDirect(cfg, v); err != nil {
 			if errors.Is(err, termio.ErrNotTerminal) {
-				fmt.Fprintln(os.Stderr, "error: direct mode requires an interactive terminal (use -mode local or -mode server to run as an SSH/Telnet gateway)")
+				fmt.Fprintln(os.Stderr, "error: direct mode requires an interactive terminal (use --mode local or --mode server to run as an SSH/Telnet gateway)")
 				os.Exit(1)
 			}
 			fmt.Fprintf(os.Stderr, "error: %v\n", err)
@@ -244,14 +245,4 @@ func envOr(key, fallback string) string {
 		return v
 	}
 	return fallback
-}
-
-func flagPassed(name string) bool {
-	found := false
-	flag.Visit(func(f *flag.Flag) {
-		if f.Name == name {
-			found = true
-		}
-	})
-	return found
 }

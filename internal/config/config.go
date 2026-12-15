@@ -107,11 +107,11 @@ func (c *Config) Validate() error {
 		}
 		if c.Mode == ModeLocal {
 			if c.SSHAddr != "" && !IsLoopbackAddr(c.SSHAddr) {
-				return fmt.Errorf("local mode refuses non-loopback SSH address %q (use -mode server if intentional)", c.SSHAddr)
+				return fmt.Errorf("local mode refuses non-loopback SSH address %q (use --mode server if intentional)", c.SSHAddr)
 			}
 		}
 		if c.EnableTelnet && c.TelnetAddr != "" && !IsLoopbackAddr(c.TelnetAddr) && !c.AllowRemoteTelnet {
-			return fmt.Errorf("plaintext Telnet refuses non-loopback address %q without -allow-remote-telnet", c.TelnetAddr)
+			return fmt.Errorf("plaintext Telnet refuses non-loopback address %q without --allow-remote-telnet", c.TelnetAddr)
 		}
 	}
 	if c.DataDir == "" {

@@ -5,6 +5,7 @@ go 1.27.1
 require (
 	github.com/mattn/go-runewidth v0.0.33
 	github.com/ncruces/go-sqlite3 v0.39.0
+	github.com/spf13/pflag v1.1.0
 	golang.org/x/crypto v0.60.0
 	golang.org/x/net v0.63.0
 	golang.org/x/sys v0.51.0

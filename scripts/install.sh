@@ -10,7 +10,6 @@ case "$INSTALL_DIR" in
     "~/"*) INSTALL_DIR="${HOME}/${INSTALL_DIR#~/}" ;;
 esac
 NO_MODIFY_PATH="${BDWMTIMEGATE_NO_MODIFY_PATH:-}"
-TOKEN="${GH_TOKEN:-${GITHUB_TOKEN:-}}"
 
 say() {
     printf '%s\n' "$*"
@@ -52,67 +51,14 @@ download_file() {
     fi
 }
 
-download_api_asset() {
-    asset_url="$1"
-    dest="$2"
-    if [ "$DOWNLOADER" = "curl" ]; then
-        curl -fsSL --retry 3 \
-            -H "Authorization: Bearer ${TOKEN}" \
-            -H "Accept: application/octet-stream" \
-            -o "$dest" "$asset_url"
-    else
-        wget -qO "$dest" \
-            --header="Authorization: Bearer ${TOKEN}" \
-            --header="Accept: application/octet-stream" \
-            "$asset_url"
-    fi
-}
-
-fetch_release_json() {
-    tag_arg="$1"
-    if [ "$tag_arg" = "latest" ]; then
-        api_url="https://api.github.com/repos/${REPO}/releases/latest"
-    else
-        api_url="https://api.github.com/repos/${REPO}/releases/tags/${tag_arg}"
-    fi
-    if [ "$DOWNLOADER" = "curl" ]; then
-        curl -fsSL --retry 3 \
-            -H "Authorization: Bearer ${TOKEN}" \
-            -H "Accept: application/vnd.github+json" \
-            "$api_url"
-    else
-        wget -qO- \
-            --header="Authorization: Bearer ${TOKEN}" \
-            --header="Accept: application/vnd.github+json" \
-            "$api_url"
-    fi
-}
-
-extract_json_tag() {
-    printf '%s' "$1" | tr '\n' ' ' | sed -n 's/.*"tag_name"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p'
-}
-
-extract_asset_api_url() {
-    json="$1"
-    want="$2"
-    printf '%s' "$json" | tr '\n' ' ' | sed 's/},{/\n/g' | while IFS= read -r item; do
-        case "$item" in
-            *"\"name\":\"${want}\""*|*"\"name\": \"${want}\""*)
-                printf '%s' "$item" | sed -n 's/.*"url"[[:space:]]*:[[:space:]]*"\(https:\/\/api\.github\.com\/repos\/[^"]*\/releases\/assets\/[0-9]*\)".*/\1/p'
-                return 0
-                ;;
-        esac
-    done
-}
-
 resolve_latest_tag() {
     latest_url="https://github.com/${REPO}/releases/latest"
     if [ "$DOWNLOADER" = "curl" ]; then
-        final_url="$(curl -fsSLI -o /dev/null -w '%{url_effective}' "$latest_url")" || err "failed to resolve latest release from ${latest_url} (for private repos, set GH_TOKEN)"
+        final_url="$(curl -fsSLI -o /dev/null -w '%{url_effective}' "$latest_url")" || err "failed to resolve latest release from ${latest_url}"
     else
         final_url="$(wget --max-redirect=0 -S "$latest_url" 2>&1 | sed -n 's/^[[:space:]]*[Ll]ocation:[[:space:]]*//p' | tr -d '\r' | head -n 1)"
         if [ -z "$final_url" ]; then
-            err "failed to resolve latest release from ${latest_url} (for private repos, set GH_TOKEN)"
+            err "failed to resolve latest release from ${latest_url}"
         fi
     fi
 
@@ -446,23 +392,13 @@ main() {
     detect_downloader
     detect_platform
 
-    rel_json=""
     if [ "$VERSION" = "latest" ]; then
-        if [ -n "$TOKEN" ]; then
-            rel_json="$(fetch_release_json latest)" || err "failed to query latest release via GitHub API"
-            TAG="$(extract_json_tag "$rel_json")"
-            [ -n "$TAG" ] || err "could not parse tag_name from GitHub API response"
-        else
-            TAG="$(resolve_latest_tag)"
-        fi
+        TAG="$(resolve_latest_tag)"
     else
         case "$VERSION" in
             v*) TAG="$VERSION" ;;
             *)  TAG="v${VERSION}" ;;
         esac
-        if [ -n "$TOKEN" ]; then
-            rel_json="$(fetch_release_json "$TAG")" || err "failed to query release ${TAG} via GitHub API"
-        fi
     fi
     VER="${TAG#v}"
 
@@ -473,17 +409,8 @@ main() {
     trap 'rm -rf "$tmp_dir"' EXIT INT TERM
 
     say "Downloading bdwmtimegate ${TAG} (${OS}/${ARCH})..."
-    if [ -n "$TOKEN" ] && [ -n "$rel_json" ]; then
-        archive_api_url="$(extract_asset_api_url "$rel_json" "$archive")"
-        checksums_api_url="$(extract_asset_api_url "$rel_json" "checksums.txt")"
-        [ -n "$archive_api_url" ] || err "release ${TAG} does not contain ${archive}"
-        [ -n "$checksums_api_url" ] || err "release ${TAG} does not contain checksums.txt"
-        download_api_asset "$archive_api_url" "${tmp_dir}/${archive}"
-        download_api_asset "$checksums_api_url" "${tmp_dir}/checksums.txt"
-    else
-        download_file "${base_url}/${archive}" "${tmp_dir}/${archive}"
-        download_file "${base_url}/checksums.txt" "${tmp_dir}/checksums.txt"
-    fi
+    download_file "${base_url}/${archive}" "${tmp_dir}/${archive}"
+    download_file "${base_url}/checksums.txt" "${tmp_dir}/checksums.txt"
 
     verify_checksum "${tmp_dir}/${archive}" "$archive" "${tmp_dir}/checksums.txt"
 

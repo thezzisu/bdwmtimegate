@@ -35,24 +35,7 @@ function Get-TargetArch {
 }
 
 function Resolve-LatestTag {
-    param(
-        [string]$Repo,
-        [string]$Token
-    )
-    if ($Token) {
-        $apiUrl = "https://api.github.com/repos/$Repo/releases/latest"
-        $headers = @{
-            'User-Agent'    = 'bdwmtimegate-installer'
-            'Accept'        = 'application/vnd.github+json'
-            'Authorization' = "Bearer $Token"
-        }
-        $release = Invoke-RestMethod -Uri $apiUrl -Headers $headers
-        if (-not $release.tag_name) {
-            throw "Could not determine latest release tag from $apiUrl"
-        }
-        return [string]$release.tag_name
-    }
-
+    param([string]$Repo)
     $latestUrl = "https://github.com/$Repo/releases/latest"
     $location = ''
     try {
@@ -200,11 +183,10 @@ function Install-BdwmTimeGate {
     }
     $installDir = [IO.Path]::GetFullPath($installDir)
     $noModifyPath = Test-Truthy $env:BDWMTIMEGATE_NO_MODIFY_PATH
-    $token = if ($env:GH_TOKEN) { $env:GH_TOKEN } elseif ($env:GITHUB_TOKEN) { $env:GITHUB_TOKEN } else { '' }
 
     $arch = Get-TargetArch
     if ($version -eq 'latest') {
-        $tag = Resolve-LatestTag -Repo $repo -Token $token
+        $tag = Resolve-LatestTag -Repo $repo
     } elseif ($version.StartsWith('v')) {
         $tag = $version
     } else {
@@ -223,28 +205,8 @@ function Install-BdwmTimeGate {
         $archivePath = Join-Path $tmpDir $archive
         $checksumsPath = Join-Path $tmpDir 'checksums.txt'
 
-        if ($token) {
-            $apiUrl = "https://api.github.com/repos/$repo/releases/tags/$tag"
-            $rel = Invoke-RestMethod -Uri $apiUrl -Headers @{
-                'User-Agent'    = 'bdwmtimegate-installer'
-                'Accept'        = 'application/vnd.github+json'
-                'Authorization' = "Bearer $token"
-            }
-            $archiveAsset = $rel.assets | Where-Object { $_.name -eq $archive } | Select-Object -First 1
-            $checksumAsset = $rel.assets | Where-Object { $_.name -eq 'checksums.txt' } | Select-Object -First 1
-            if (-not $archiveAsset) { throw "Release $tag does not contain $archive" }
-            if (-not $checksumAsset) { throw "Release $tag does not contain checksums.txt" }
-            $dlHeaders = @{
-                'User-Agent'    = 'bdwmtimegate-installer'
-                'Accept'        = 'application/octet-stream'
-                'Authorization' = "Bearer $token"
-            }
-            Invoke-WebRequest -Uri $archiveAsset.url -Headers $dlHeaders -OutFile $archivePath -UseBasicParsing
-            Invoke-WebRequest -Uri $checksumAsset.url -Headers $dlHeaders -OutFile $checksumsPath -UseBasicParsing
-        } else {
-            Invoke-WebRequest -Uri "$baseUrl/$archive" -OutFile $archivePath -UseBasicParsing
-            Invoke-WebRequest -Uri "$baseUrl/checksums.txt" -OutFile $checksumsPath -UseBasicParsing
-        }
+        Invoke-WebRequest -Uri "$baseUrl/$archive" -OutFile $archivePath -UseBasicParsing
+        Invoke-WebRequest -Uri "$baseUrl/checksums.txt" -OutFile $checksumsPath -UseBasicParsing
 
         $expectedHash = ''
         foreach ($line in (Get-Content -Path $checksumsPath)) {

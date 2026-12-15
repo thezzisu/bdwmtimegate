@@ -339,7 +339,9 @@ func connect(path string, key []byte, create bool) (*Vault, error) {
 	if create {
 		mode = "rwc"
 	}
-	u := url.URL{Scheme: "file", Path: filepath.ToSlash(path)}
+	// OmitHost prevents Go's url.URL from turning Windows drive paths ("C:/...")
+	// into UNC-like "file://C:/..." URIs while keeping Unix paths as "file:/...".
+	u := url.URL{Scheme: "file", OmitHost: true, Path: filepath.ToSlash(path)}
 	u.RawQuery = url.Values{"vfs": {"adiantum"}, "mode": {mode}, "_txlock": {"immediate"}}.Encode()
 	db, err := driver.Open(u.String(), func(c *sqlite3.Conn) error {
 		return c.Exec("PRAGMA hexkey='" + hex.EncodeToString(key) + "'; PRAGMA busy_timeout=5000; PRAGMA synchronous=FULL; PRAGMA temp_store=MEMORY;")
