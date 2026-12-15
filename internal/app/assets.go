@@ -1,6 +1,9 @@
 package app
 
+import "github.com/thezzisu/bdwmtimegate/internal/codec"
+
 // Classic PKU Gate entry splash adapted directly from live legacy BBS SSH welcome screen.
+// Uses only pure ASCII and unambiguous fullwidth CJK so alignment is identical in UTF-8 and GB18030.
 var classicWelcomeGateArt = []string{
 	"                    \x1b[1;36m^_\x1b[36m*\x1b[m__\x1b[1;36m*\x1b[m__\x1b[1;35m*\x1b[m__\x1b[1;34m*\x1b[m__\x1b[1;33m*\x1b[m__\x1b[1;32m*\x1b[m__\x1b[1;31m*\x1b[m__\x1b[1;36m*\x1b[m__\x1b[1;35m*\x1b[m__\x1b[1;34m*\x1b[m__\x1b[1;33m*\x1b[m__\x1b[1;32m*\x1b[m__\x1b[1;31m*\x1b[m_^",
 	"                   /   '  '   '   '   '`   `   `   `  `   \\",
@@ -17,27 +20,47 @@ var classicWelcomeGateArt = []string{
 	"                              /\x1b[1;33m________________\x1b[m\\",
 }
 
-// Classic PKU West Gate ANSI art adapted from legacy bbshome/etc/menu.ini (S_MAIN).
-var pkuGateArt = []string{
-	"              \x1b[1;33m▄▁▁▁▁▁▁▁▁▁▁▁▁▁▄\x1b[m",
-	"            \x1b[1;31m◢\x1b[33m〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓\x1b[31m◣\x1b[m",
-	"       \x1b[1;33m@_\x1b[31m◢\x1b[33m〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓\x1b[31m◣\x1b[33m_@\x1b[m",
-	"        \x1b[1;32m\\__/﹌\\__/﹌\\__/﹌﹌﹌﹌﹌\\__/﹌\\__/﹌\\__/\x1b[m",
-	"  \x1b[33m______\x1b[m \x1b[1;31m||::::||──||\x1b[33m \\北京大學/ \x1b[31m||──||::::||\x1b[m \x1b[33m______\x1b[m",
-	"         \x1b[1;31m||::::|||∷|II╭────╮II|∷|||::::||\x1b[m",
-	"   \x1b[1;36m博学\x1b[m  \x1b[1;31m||::::|||∷||||∷∷│∷∷||||∷|||::::||\x1b[m  \x1b[1;36m慎思\x1b[m",
-	"         \x1b[1;31m||::::|||∷||||∷\x1b[33m☉\x1b[31m│\x1b[33m☉\x1b[31m∷||||∷|||::::||\x1b[m",
-	"   \x1b[1;36m审问\x1b[m  \x1b[1;33m▓▓▓\x1b[31m|||∷||||∷∷│∷∷||||∷|||\x1b[33m▓▓▓\x1b[m  \x1b[1;36m明辨\x1b[m",
-	"  \x1b[33m______\x1b[m \x1b[1;33m▓▓▓\x1b[31m|||∷||||∷∷│∷∷||||∷|||\x1b[33m▓▓▓\x1b[m \x1b[33m______\x1b[m",
-	"                       \x1b[37m▄▄▄▄▄\x1b[m",
-	"                    \x1b[37m▄▄▄▄▄▄▄▄\x1b[m",
+// Classic PKU West Gate art for modern UTF-8 terminals where Unicode East Asian
+// Ambiguous box/block glyphs (▄ ▁ ─ │ ╭ ╮ ▓ ◢ ◣ ☉) occupy 1 column instead of 2.
+// Every line is mathematically centered at column 27.0.
+var pkuGateArtUTF8 = []string{
+	"            \x1b[1;33m▄▄▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▄▄\x1b[m",
+	"          \x1b[1;31m◢\x1b[33m〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓\x1b[31m◣\x1b[m",
+	"     \x1b[1;33m@_\x1b[31m◢\x1b[33m〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓\x1b[31m◣\x1b[33m_@\x1b[m",
+	"      \x1b[1;32m\\__/\x1b[4m﹌\x1b[24m\\__/﹌\\__/\x1b[4m﹌﹌﹌﹌﹌\x1b[24m\\__/﹌\\__/\x1b[4m﹌\x1b[24m\\__/\x1b[m",
+	"\x1b[33m______\x1b[m \x1b[1;31m||::::||────||\x1b[m \\\x1b[1;4;33;44m北京大學\x1b[m/ \x1b[1;31m||────||::::||\x1b[m \x1b[33m______\x1b[m",
+	"       \x1b[1;31m||::::|||::|II╭──────────╮II|::|||::::||\x1b[m",
+	" \x1b[1;36m博学\x1b[m  \x1b[1;31m||::::|||::||||::::││::::||||::|||::::||\x1b[m  \x1b[1;36m慎思\x1b[m",
+	"       \x1b[1;31m||::::|||::||||:: \x1b[33m☉\x1b[31m││\x1b[33m☉\x1b[31m ::||||::|||::::||\x1b[m",
+	" \x1b[1;36m审问\x1b[m  \x1b[1;33m▓▓▓▓▓▓\x1b[31m|||::||||::::││::::||||::|||\x1b[33m▓▓▓▓▓▓\x1b[m  \x1b[1;36m明辨\x1b[m",
+	"\x1b[33m______\x1b[m\x1b[4m \x1b[1;33m▓▓▓▓▓▓\x1b[31m|||::||||::::││::::||||::|||\x1b[33m▓▓▓▓▓▓\x1b[m\x1b[4m \x1b[m\x1b[33m______\x1b[m",
+	"                      \x1b[37m▄▄▄▄▄▄▄▄▄▄\x1b[m",
+	"                   \x1b[37m▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄\x1b[m",
 }
 
-const welcomeBanner = "\x1b[1;36m" +
-	"╔════════════════════════════════════════════════════════════════════════════╗\n" +
-	"║             \x1b[1;33m北 大 未 名 站  ·  BDWM TimeGate (Term 怀旧网关)\x1b[1;36m              ║\n" +
-	"║      \x1b[0;37m标准 HTTP 协议接入新版 bbs.pku.edu.cn  ·  经典 VT100/ANSI 80×24\x1b[1;36m       ║\n" +
-	"╚════════════════════════════════════════════════════════════════════════════╝\x1b[m\n"
+// Original PKU West Gate art from legacy bbshome/etc/menu.ini (S_MAIN) for
+// GB18030 BBS terminals (FTerm/CTerm/FQTerm/Welly) where ambiguous glyphs are 2 columns wide.
+var pkuGateArtGB = []string{
+	"            \x1b[1;33m▄▁▁▁▁▁▁▁▁▁▁▁▁▁▄\x1b[m",
+	"          \x1b[1;31m◢\x1b[33m〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓\x1b[31m◣\x1b[m",
+	"     \x1b[1;33m@_\x1b[31m◢\x1b[33m〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓\x1b[31m◣\x1b[33m_@\x1b[m",
+	"      \x1b[1;32m\\__/\x1b[4m﹌\x1b[24m\\__/﹌\\__/\x1b[4m﹌﹌﹌﹌﹌\x1b[24m\\__/﹌\\__/\x1b[4m﹌\x1b[24m\\__/\x1b[m",
+	"\x1b[33m______\x1b[m \x1b[1;31m||::::||──||\x1b[m \\\x1b[1;4;33;44m北京大學\x1b[m/ \x1b[1;31m||──||::::||\x1b[m \x1b[33m______\x1b[m",
+	"       \x1b[1;31m||::::|||∷|II╭────╮II|∷|||::::||\x1b[m",
+	" \x1b[1;36m博学\x1b[m  \x1b[1;31m||::::|||∷||||∷∷│∷∷||||∷|||::::||\x1b[m  \x1b[1;36m慎思\x1b[m",
+	"       \x1b[1;31m||::::|||∷||||∷\x1b[33m☉\x1b[31m│\x1b[33m☉\x1b[31m∷||||∷|||::::||\x1b[m",
+	" \x1b[1;36m审问\x1b[m  \x1b[1;33m▓▓▓\x1b[31m|||∷||||∷∷│∷∷||||∷|||\x1b[33m▓▓▓\x1b[m  \x1b[1;36m明辨\x1b[m",
+	"\x1b[33m______\x1b[m\x1b[4m \x1b[1;33m▓▓▓\x1b[31m|||∷||||∷∷│∷∷||||∷|||\x1b[33m▓▓▓\x1b[m\x1b[4m \x1b[m\x1b[33m______\x1b[m",
+	"                      \x1b[37m▄▄▄▄▄\x1b[m",
+	"                   \x1b[37m▄▄▄▄▄▄▄▄\x1b[m",
+}
+
+func pkuGateArtFor(encoding string) []string {
+	if encoding == codec.EncodingGB18030 {
+		return pkuGateArtGB
+	}
+	return pkuGateArtUTF8
+}
 
 const helpBoardList = `【讨论区列表快捷键】
 
@@ -82,7 +105,7 @@ const helpReader = `【阅读文章快捷键】
     q / ←             返回文章列表
 `
 
-const helpEditor = `【全屏编辑器快捷键 (1:1 复刻旧站 EditJob)】
+const helpEditor = `【全屏编辑器快捷键】
 
   方向键              移动光标          Enter         换行
   Backspace / Delete  删除字符          Ctrl-O        切换 [插入]/[改写]
@@ -96,6 +119,6 @@ const helpEditor = `【全屏编辑器快捷键 (1:1 复刻旧站 EditJob)】
   Esc g               跳至指定行号
   Esc f / Esc b       插入 ANSI 前景/背景色
   Esc r / Esc c       还原默认颜色 / 预览彩色效果
-  Esc e / Esc i       存至 / 读入离线剪贴簿 (0-7 号页，加密保存)
+  Esc e / Esc i       存至 / 读入暂存盘 (0-7)
   Ctrl-W / Ctrl-X     完成并确认发表    Ctrl-Q        显示本帮助
 `

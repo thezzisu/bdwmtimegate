@@ -419,8 +419,14 @@ func TestDirectModeVaultAutoResume(t *testing.T) {
 	}
 
 	// Should auto-resume directly into welcome screen without password prompt!
+	waitFor("欢迎回到北大未名站")
 	waitFor("DirectUser")
-	waitFor("本地终端直连（复用加密 Vault 会话）")
+	outMu.Lock()
+	if strings.Contains(codec.StripANSI(outBuf.String()), "请输入帐号") {
+		outMu.Unlock()
+		t.Fatal("expected direct auto-resume to skip account login prompt")
+	}
+	outMu.Unlock()
 	_, _ = cClient.Write([]byte(" "))
 	waitFor("★ 主选单 ★")
 	_, _ = cClient.Write([]byte("G\r"))

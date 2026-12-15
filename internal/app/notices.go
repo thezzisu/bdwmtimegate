@@ -39,7 +39,7 @@ func (s *Session) runNotifications(filter string) {
 			s.term.Clear()
 			s.term.DrawHeadline(fmt.Sprintf("[站内通知 (%s)]", filter), fmt.Sprintf("未读: %d", list.Unread), fmt.Sprintf("%d/%d页", list.Paging.Page, list.Paging.Pages))
 			s.term.Move(1, 0)
-			s.term.WriteRaw("  返回[\x1b[1;32m←,q\x1b[m] 查看/跳转[\x1b[1;32mEnter\x1b[m] 全部已读[\x1b[1;32mc\x1b[m] 筛选[\x1b[1;32m1\x1b[m全部 \x1b[1;32m2\x1b[m未读] (注:新版无私信模块)")
+			s.term.WriteRaw("  返回[\x1b[1;32m←,q\x1b[m] 查看/跳转[\x1b[1;32mEnter\x1b[m] 全部已读[\x1b[1;32mc\x1b[m] 筛选[\x1b[1;32m1\x1b[m全部 \x1b[1;32m2\x1b[m未读]")
 			s.term.Move(2, 0)
 			s.term.WriteRaw("\x1b[1;44;37m" + codec.PadRight("  编号 未 类型       时间         内容摘要", tc) + "\x1b[m")
 
@@ -297,7 +297,7 @@ func (s *Session) showUserProfile(uid int) {
 		return
 	}
 	var b strings.Builder
-	b.WriteString(fmt.Sprintf("\x1b[1;33m%s\x1b[m (UID: %d)  Lv.%d  积分: %d  文章数: %d\n",
+	b.WriteString(fmt.Sprintf("\x1b[1;33m%s\x1b[m (UID: %d)  Lv.%d  积分: %.2f  文章数: %d\n",
 		p.Nickname, p.UID, p.Level, p.Score, p.ArticleCount))
 	b.WriteString(fmt.Sprintf("性别: %s  星座: %s  IP属地: %s  上站次数: %d\n",
 		emptyDash(p.Gender), emptyDash(p.Horoscope), emptyDash(p.IPRegion), p.Activity.Visits))
@@ -336,7 +336,7 @@ func (s *Session) runToolboxMenu() {
 			return false
 		}},
 		{key: 'L', label: "L) 上站记录与密码错误记录", action: func() bool { s.showLoginHistory(); return false }},
-		{key: 'K', label: "K) SSH 公钥与加密 Vault 会话管理", action: func() bool { s.runVaultKeyManager(); return false }},
+		{key: 'K', label: "K) 本地会话与 SSH 公钥", action: func() bool { s.runVaultKeyManager(); return false }},
 		{key: 'H', label: "H) 切换终端编码 (GB18030 <-> UTF-8)", action: func() bool { s.toggleEncoding(); return false }},
 		{key: 'E', label: "E) 回到主选单", action: func() bool { return true }},
 	}
@@ -367,7 +367,7 @@ func (s *Session) showLoginHistory() {
 
 func (s *Session) runVaultKeyManager() {
 	if s.vault == nil || s.sshUser == "" {
-		_ = s.term.PressAnyKey("加密 Vault 未启用或当前会话无 SSH 用户名")
+		_ = s.term.PressAnyKey("本地存储未启用")
 		return
 	}
 	for {
@@ -375,24 +375,23 @@ func (s *Session) runVaultKeyManager() {
 		acc, _ := s.vault.GetAccount(s.sshUser)
 
 		s.term.Clear()
-		s.term.DrawHeadline("[SSH 公钥与加密 Vault 管理]", "用户: "+s.sshUser, "Adiantum-SQLite")
+		s.term.DrawHeadline("[本地会话与 SSH 公钥]", "用户: "+s.sshUser, "bbs.pku.edu.cn")
 		s.term.Move(2, 2)
 		hasSess := "无"
 		hasPass := "未保存"
 		if acc != nil {
 			if acc.SessionToken != "" {
-				hasSess = "已保存 (SSH 公钥登录可直接复用)"
+				hasSess = "已保存"
 			}
 			if acc.StoredPassword != "" {
-				hasPass = "已加密保存 (会话过期时可自动重登)"
+				hasPass = "已保存"
 			}
 		}
-		s.term.Write(fmt.Sprintf("\x1b[1;36m会话 Cookie:\x1b[m %s\n", hasSess))
-		s.term.Write(fmt.Sprintf("  \x1b[1;36m托管密码:  \x1b[m %s\n", hasPass))
-		s.term.Write("  \x1b[0;37m提示: 也可直接在客户端执行 ssh-copy-id -p <端口> " + s.sshUser + "@<网关地址>\x1b[m\n\n")
-		s.term.Write("  \x1b[1;33m已登记 SSH 公钥:\x1b[m\n")
+		s.term.Write(fmt.Sprintf("\x1b[1;36m本地会话:\x1b[m %s\n", hasSess))
+		s.term.Write(fmt.Sprintf("  \x1b[1;36m保存密码:\x1b[m %s\n\n", hasPass))
+		s.term.Write("  \x1b[1;33mSSH 公钥:\x1b[m\n")
 		if len(keys) == 0 {
-			s.term.Write("    (暂无公钥)\n")
+			s.term.Write("    (无)\n")
 		} else {
 			for i, k := range keys {
 				if i >= 10 {
@@ -402,7 +401,7 @@ func (s *Session) runVaultKeyManager() {
 				s.term.Write(fmt.Sprintf("    [#%d] %s %s %s\n", k.ID, k.KeyType, k.Fingerprint, k.Comment))
 			}
 		}
-		s.term.DrawTailline("  [a]添加公钥 │ [d]删除公钥 │ [p]保存/清除托管密码 │ [c]清除已存会话 │ [q/←]返回")
+		s.term.DrawTailline("  [a]添加公钥 │ [d]删除公钥 │ [p]保存/清除密码 │ [c]清除会话 │ [q/←]返回")
 		if err := s.term.Flush(); err != nil {
 			return
 		}
@@ -419,12 +418,12 @@ func (s *Session) runVaultKeyManager() {
 			case 'q', 'Q':
 				return
 			case 'a', 'A':
-				line, ok, _ := s.term.ReadLine(tr-1, 0, "\x1b[1;33m粘贴 OpenSSH 公钥行: \x1b[m", "", 60, false)
+				line, ok, _ := s.term.ReadLine(tr-1, 0, "\x1b[1;33m粘贴 OpenSSH 公钥: \x1b[m", "", 60, false)
 				if ok && strings.TrimSpace(line) != "" {
 					if _, _, err := s.vault.AddAuthorizedKey(s.sshUser, line); err != nil {
 						_ = s.term.PressAnyKey("公钥格式无效: " + err.Error())
 					} else {
-						_ = s.term.PressAnyKey("公钥已写入加密 Vault")
+						_ = s.term.PressAnyKey("公钥已保存")
 					}
 				}
 			case 'd', 'D':
@@ -440,21 +439,21 @@ func (s *Session) runVaultKeyManager() {
 				}
 			case 'p', 'P':
 				if acc != nil && acc.StoredPassword != "" {
-					yes, _ := s.term.AskYesNo("确定清除 Vault 中加密保存的 BBS 密码吗", true)
+					yes, _ := s.term.AskYesNo("确定清除保存的密码吗", true)
 					if yes {
 						_ = s.vault.SetStoredPassword(s.sshUser, s.contact, "")
 						_ = s.term.PressAnyKey("已清除保存的密码")
 					}
 				} else {
-					pw, ok, _ := s.term.ReadLine(tr-1, 0, "\x1b[1;33m输入要加密托管的 BBS 站内密码: \x1b[m", "", 48, true)
+					pw, ok, _ := s.term.ReadLine(tr-1, 0, "\x1b[1;33m输入站内密码: \x1b[m", "", 48, true)
 					if ok && pw != "" {
 						_ = s.vault.SetStoredPassword(s.sshUser, s.contact, pw)
-						_ = s.term.PressAnyKey("密码已加密保存到 Adiantum SQLite Vault")
+						_ = s.term.PressAnyKey("密码已保存")
 					}
 				}
 			case 'c', 'C':
 				_ = s.vault.ClearSession(s.sshUser)
-				_ = s.term.PressAnyKey("已清除 Vault 中缓存的 BBS 会话")
+				_ = s.term.PressAnyKey("本地会话已清除")
 			}
 		}
 	}

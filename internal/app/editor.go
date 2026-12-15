@@ -628,24 +628,24 @@ func (s *Session) runFullScreenEditor(title, initial string) (string, bool) {
 						scope = "选定区块"
 						payload = string(ed.data[lo:hi])
 					}
-					slotStr, ok, _ := s.term.ReadLine(rows-1, 0, "\x1b[1;33m保存"+scope+"至离线剪贴簿第几页? (0-7): \x1b[m", "", 4, false)
+					slotStr, ok, _ := s.term.ReadLine(rows-1, 0, "\x1b[1;33m保存"+scope+"至暂存盘第几页? (0-7): \x1b[m", "", 4, false)
 					if ok && len(strings.TrimSpace(slotStr)) == 1 {
 						ch := strings.TrimSpace(slotStr)[0]
 						if ch >= '0' && ch <= '7' {
 							s.saveOfflineClip(int(ch-'0'), payload)
 							ed.selecting = false
-							_ = s.term.PressAnyKey(fmt.Sprintf("已保存%s至离线剪贴簿 #%c", scope, ch))
+							_ = s.term.PressAnyKey(fmt.Sprintf("已保存%s至暂存盘 #%c", scope, ch))
 						}
 					}
 				case 'i', 'I':
 					if !ed.selecting {
-						slotStr, ok, _ := s.term.ReadLine(rows-1, 0, "\x1b[1;33m粘贴离线剪贴簿第几页? (0-7): \x1b[m", "", 4, false)
+						slotStr, ok, _ := s.term.ReadLine(rows-1, 0, "\x1b[1;33m读入暂存盘第几页? (0-7): \x1b[m", "", 4, false)
 						if ok && len(strings.TrimSpace(slotStr)) == 1 {
 							ch := strings.TrimSpace(slotStr)[0]
 							if ch >= '0' && ch <= '7' {
 								clip := s.loadOfflineClip(int(ch - '0'))
 								if clip == "" {
-									_ = s.term.PressAnyKey(fmt.Sprintf("离线剪贴簿 #%c 为空", ch))
+									_ = s.term.PressAnyKey(fmt.Sprintf("暂存盘 #%c 为空", ch))
 								} else {
 									ed.insertRunes([]rune(clip))
 								}

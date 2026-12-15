@@ -165,6 +165,15 @@ func (s *Session) runSearch(boardSlug string) {
 				case '2':
 					searchType, page, pos, reload = "boards", 1, 0, true
 				case '3':
+					if boardSlug == "" {
+						if s.currentBoard != "" {
+							boardSlug = s.currentBoard
+						} else if picked, ok := s.pickBoardAutocomplete("搜索精华区讨论区", false); ok && picked != "" {
+							boardSlug = picked
+						} else {
+							break
+						}
+					}
 					searchType, page, pos, reload = "highlights", 1, 0, true
 				case '4':
 					searchType, page, pos, reload = "users", 1, 0, true

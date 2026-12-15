@@ -35,7 +35,7 @@ func (s *Session) runMainMenu() {
 	var topHeadline string
 	if home, err := s.client.Home(s.ctx); err == nil && len(home.TopTen) > 0 {
 		t0 := home.TopTen[0]
-		topHeadline = fmt.Sprintf("🔥 十大头条: [%s] %s", t0.BoardName, t0.Title)
+		topHeadline = fmt.Sprintf("[%s] %s", t0.BoardName, t0.Title)
 	}
 
 	render := func() error {
@@ -47,11 +47,11 @@ func (s *Session) runMainMenu() {
 		if topHeadline != "" {
 			s.term.WriteRaw("\x1b[1;33m" + codec.Center(topHeadline, 80) + "\x1b[m")
 		} else {
-			s.term.WriteRaw("\x1b[1;36m" + codec.Center("欢迎来到北大未名站 · 按 ↑↓ 选择，字母定位，回车进入", 80) + "\x1b[m")
+			s.term.WriteRaw("\x1b[1;36m" + codec.Center("欢迎来到北大未名站", 80) + "\x1b[m")
 		}
 
-		// Right-hand PKU West Gate ASCII art (rows 5..16, col 24).
-		for i, art := range pkuGateArt {
+		// Right-hand PKU West Gate art (rows 5..16, col 24).
+		for i, art := range pkuGateArtFor(s.term.Encoding()) {
 			s.term.Move(5+i, 24)
 			s.term.WriteRaw(art)
 		}
@@ -66,8 +66,6 @@ func (s *Session) runMainMenu() {
 			}
 		}
 
-		s.term.Move(19, 4)
-		s.term.WriteRaw("\x1b[0;36m提示: 字母键定位，Enter/→ 进入，H 切换 GB18030/UTF-8，Ctrl-L 重绘\x1b[m")
 		s.drawStatusTail()
 		s.term.Move(5+pos, 5)
 		return s.term.Flush()
@@ -124,9 +122,9 @@ func (s *Session) confirmGoodbye() bool {
 	s.term.DrawHeadline("★ 离开北大未名 ★", "北大未名站", s.headlineRight())
 	s.term.Move(4, 6)
 	s.term.Write("\x1b[1;33m您真的要离开北大未名站吗？\x1b[m\n\n")
-	s.term.Write("        \x1b[1;36m(1)\x1b[m 退出并注销 BBS 网页会话（下次需重新登录）\n")
+	s.term.Write("        \x1b[1;36m(1)\x1b[m 退出并注销登录\n")
 	s.term.Write("        \x1b[1;36m(2)\x1b[m 按错了啦，我还要玩\n")
-	s.term.Write("        \x1b[1;36m(3)\x1b[m 暂时离开（保留加密 Vault 中的会话，直连/SSH 公钥可免密重连）[默认]\n")
+	s.term.Write("        \x1b[1;36m(3)\x1b[m 离开北大未名站 [默认]\n")
 	s.drawStatusTail()
 	_ = s.term.Flush()
 

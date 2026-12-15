@@ -137,10 +137,11 @@ func (t *Terminal) ReadKey() (Key, error) {
 // DrawHeadline renders the classic BDWM blue top bar on row 0.
 func (t *Terminal) DrawHeadline(left, middle, right string) {
 	_, cols := t.Size()
+	enc := t.Encoding()
 	t.Move(0, 0)
-	lw := codec.StringWidth(left)
-	mw := codec.StringWidth(middle)
-	rw := codec.StringWidth(right)
+	lw := codec.StringWidthFor(left, enc)
+	mw := codec.StringWidthFor(middle, enc)
+	rw := codec.StringWidthFor(right, enc)
 
 	midStart := (cols - mw) / 2
 	if midStart < lw+1 {
@@ -153,7 +154,7 @@ func (t *Terminal) DrawHeadline(left, middle, right string) {
 
 	var b strings.Builder
 	b.WriteString("\x1b[1;44;33m")
-	b.WriteString(codec.TruncateWidth(left, cols))
+	b.WriteString(codec.TruncateWidthFor(left, cols, enc))
 	cur := lw
 	if cur < midStart {
 		b.WriteString(strings.Repeat(" ", midStart-cur))
@@ -161,9 +162,9 @@ func (t *Terminal) DrawHeadline(left, middle, right string) {
 	}
 	if cur < cols {
 		b.WriteString("\x1b[1;44;37m")
-		midFit := codec.TruncateWidth(middle, cols-cur)
+		midFit := codec.TruncateWidthFor(middle, cols-cur, enc)
 		b.WriteString(midFit)
-		cur += codec.StringWidth(midFit)
+		cur += codec.StringWidthFor(midFit, enc)
 	}
 	b.WriteString("\x1b[1;44;33m")
 	if cur < rightStart && rightStart < cols {
@@ -171,9 +172,9 @@ func (t *Terminal) DrawHeadline(left, middle, right string) {
 		cur = rightStart
 	}
 	if cur < cols && right != "" {
-		rFit := codec.TruncateWidth(right, cols-cur)
+		rFit := codec.TruncateWidthFor(right, cols-cur, enc)
 		b.WriteString(rFit)
-		cur += codec.StringWidth(rFit)
+		cur += codec.StringWidthFor(rFit, enc)
 	}
 	if cur < cols {
 		b.WriteString(strings.Repeat(" ", cols-cur))
@@ -185,9 +186,10 @@ func (t *Terminal) DrawHeadline(left, middle, right string) {
 // DrawTailline renders a full-width blue status line on the bottom row.
 func (t *Terminal) DrawTailline(content string) {
 	rows, cols := t.Size()
+	enc := t.Encoding()
 	t.Move(rows-1, 0)
-	fit := codec.TruncateWidth(content, cols)
-	w := codec.StringWidth(fit)
+	fit := codec.TruncateWidthFor(content, cols, enc)
+	w := codec.StringWidthFor(fit, enc)
 	t.WriteRaw("\x1b[1;44;33m")
 	t.WriteRaw(fit)
 	if w < cols {

@@ -95,3 +95,20 @@ func TestClientAuthOTPCSRFAndSessionReuse(t *testing.T) {
 		t.Fatalf("reused Session: %+v err=%v", v2, err)
 	}
 }
+
+func TestUnmarshalFloatScoreAndPopularity(t *testing.T) {
+	var prof PublicProfile
+	if err := json.Unmarshal([]byte(`{"uid":1,"nickname":"u","level":3,"score":2.338535809923484,"articleCount":10}`), &prof); err != nil {
+		t.Fatalf("PublicProfile float score unmarshal failed: %v", err)
+	}
+	if prof.Score < 2.33 || prof.Score > 2.34 {
+		t.Fatalf("unexpected score: %v", prof.Score)
+	}
+	var hot HotTopic
+	if err := json.Unmarshal([]byte(`{"topicId":1,"title":"t","popularity":98.75}`), &hot); err != nil {
+		t.Fatalf("HotTopic float popularity unmarshal failed: %v", err)
+	}
+	if hot.Popularity != 98.75 {
+		t.Fatalf("unexpected popularity: %v", hot.Popularity)
+	}
+}

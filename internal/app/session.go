@@ -64,8 +64,14 @@ func (s *Session) ensureAuthenticated(auth sshgate.AuthContext) error {
 	// Case 1: SSH password or pubkey already authenticated with a pending 2FA OTP step.
 	if s.client != nil && auth.PendingOTP {
 		s.term.Clear()
-		s.term.Write(welcomeBanner)
-		s.term.Write("\n\x1b[1;33m该账号已启用动态口令 (TOTP)，请输入 6 位验证码完成登录。\x1b[m\n\n")
+		for i, line := range classicWelcomeGateArt {
+			s.term.Move(i, 0)
+			s.term.WriteRaw(line)
+		}
+		s.term.Move(14, 0)
+		s.term.WriteRaw("\x1b[1;35m欢迎光临\x1b[1;40;33m【 北大未名站 】\x1b[m")
+		s.term.Move(16, 0)
+		s.term.WriteRaw("\x1b[1;33m请输入两步验证码 (6 位数字)。\x1b[m")
 		_ = s.term.Flush()
 		if err := s.promptOTP(auth.VaultedPass); err != nil {
 			return err
@@ -83,14 +89,14 @@ func (s *Session) ensureAuthenticated(auth sshgate.AuthContext) error {
 	if s.client == nil {
 		s.client, err = bbs.NewClient(s.cfg.BaseURL, s.cfg.UserAgent, s.cfg.ExtraCookie, s.cfg.ResolveAddr)
 		if err != nil {
-			s.term.Write("\x1b[1;31m初始化 HTTP 客户端失败: " + err.Error() + "\x1b[m\n")
+			s.term.Write("\x1b[1;31m连接初始化失败: " + err.Error() + "\x1b[m\n")
 			_ = s.term.Flush()
 			return err
 		}
 	}
 
 	// Direct local TTY mode: try seamless encrypted-vault session resume first
-	// unless -switch-account was requested.
+	// unless --switch-account was requested.
 	if s.authMethod == "direct" && s.vault != nil && !s.cfg.SwitchAccount {
 		if resumed, prefill := s.tryDirectVaultResume(); resumed {
 			return s.checkStage()
@@ -101,9 +107,9 @@ func (s *Session) ensureAuthenticated(auth sshgate.AuthContext) error {
 
 	for attempt := 1; attempt <= 3; attempt++ {
 		s.term.Clear()
-		s.term.Write(welcomeBanner)
-		for _, line := range pkuGateArt[:8] {
-			s.term.Write("        " + line + "\n")
+		for i, line := range classicWelcomeGateArt {
+			s.term.Move(i, 0)
+			s.term.WriteRaw(line)
 		}
 		encLabel := "UTF-8"
 		otherEnc := "GB18030"
@@ -111,12 +117,17 @@ func (s *Session) ensureAuthenticated(auth sshgate.AuthContext) error {
 			encLabel = "GB18030"
 			otherEnc = "UTF-8"
 		}
-		s.term.Write(fmt.Sprintf("\n\x1b[1;32m当前编码: [\x1b[36m%s\x1b[32m]  输入 \x1b[1;33m.\x1b[32m 切换为 %s  ·  上游: \x1b[36m%s\x1b[m\n", encLabel, otherEnc, s.cfg.BaseURL))
-		s.term.Write("\x1b[0;37m提示: 支持手机号 / 邮箱 / 旧版用户名 + 站内密码（纯 IAAA 账号请先在网页设置站内密码）\x1b[m\n")
+		s.term.Move(14, 0)
+		s.term.WriteRaw("\x1b[1;35m欢迎光临\x1b[1;40;33m【 北大未名站 】\x1b[m")
+		s.term.Move(16, 0)
+		s.term.WriteRaw(fmt.Sprintf("\x1b[1;32m当前编码: [\x1b[36m%s\x1b[32m]  输入 \x1b[1;33m.\x1b[32m 切换为 %s\x1b[m", encLabel, otherEnc))
 		_ = s.term.Flush()
 
 		rows, _ := s.term.Size()
-		promptRow := rows - 5
+		promptRow := 18
+		if rows-4 < promptRow {
+			promptRow = rows - 4
+		}
 		if promptRow < 14 {
 			promptRow = 14
 		}
@@ -140,7 +151,7 @@ func (s *Session) ensureAuthenticated(auth sshgate.AuthContext) error {
 		}
 		if strings.EqualFold(contact, "guest") {
 			s.term.Move(promptRow+2, 0)
-			s.term.Write("\x1b[1;31m新版未名 BBS 不支持 guest 游客浏览，请使用已认证账号登录。\x1b[m")
+			s.term.Write("\x1b[1;31m不支持 guest 账号登录。\x1b[m")
 			_ = s.term.PressAnyKey("按任意键重新输入...")
 			continue
 		}
@@ -154,7 +165,7 @@ func (s *Session) ensureAuthenticated(auth sshgate.AuthContext) error {
 		}
 
 		s.term.Move(promptRow+2, 0)
-		s.term.Write("\x1b[1;36m正在经由标准 HTTP 登录 bbs.pku.edu.cn...\x1b[m")
+		s.term.Write("\x1b[1;36m正在登录...\x1b[m")
 		s.term.ClearEOL()
 		_ = s.term.Flush()
 
@@ -173,7 +184,6 @@ func (s *Session) ensureAuthenticated(auth sshgate.AuthContext) error {
 		}
 		if next.Next == "otp" {
 			s.term.Move(promptRow+2, 0)
-			s.term.Write("\x1b[1;33m请输入 6 位动态口令 (TOTP):\x1b[m")
 			s.term.ClearEOL()
 			_ = s.term.Flush()
 			storePass := ""
@@ -264,19 +274,22 @@ func (s *Session) tryDirectVaultResume() (resumed bool, prefillContact string) {
 
 func (s *Session) promptOTP(passwordToStore string) error {
 	rows, _ := s.term.Size()
-	row := rows - 3
+	row := 20
+	if rows-2 < row {
+		row = rows - 2
+	}
 	if row < 10 {
 		row = 10
 	}
 	for attempt := 1; attempt <= 3; attempt++ {
-		code, ok, err := s.term.ReadLine(row, 0, "\x1b[1;33mTwo-step Verification Code (6位数字): \x1b[m", "", 10, true)
+		code, ok, err := s.term.ReadLine(row, 0, "\x1b[1;33m请输入验证码: \x1b[m", "", 10, true)
 		if err != nil || !ok {
 			return fmt.Errorf("otp cancelled")
 		}
 		code = strings.TrimSpace(code)
 		if _, err := s.client.VerifyOTP(s.ctx, code); err != nil {
 			s.term.Move(row+1, 0)
-			s.term.Write("\x1b[1;31m动态口令错误: " + err.Error() + "\x1b[m")
+			s.term.Write("\x1b[1;31m验证码错误: " + err.Error() + "\x1b[m")
 			s.term.ClearEOL()
 			_ = s.term.Flush()
 			continue
@@ -298,8 +311,7 @@ func (s *Session) checkStage() error {
 	}
 	if s.viewer.Stage != "bbs" {
 		s.term.Clear()
-		s.term.Write(welcomeBanner)
-		s.term.Write(fmt.Sprintf("\n\x1b[1;31m当前账号处于引导/受限阶段 (%s)，请先在网页端完成实名/须知/账号确认后再使用 Term 网关。\x1b[m\n", s.viewer.Stage))
+		s.term.Write(fmt.Sprintf("\n\x1b[1;31m当前账号状态 (%s) 暂不可登录，请先在网页端完成确认。\x1b[m\n", s.viewer.Stage))
 		_ = s.term.PressAnyKey("按任意键退出...")
 		return fmt.Errorf("account stage %s not ready", s.viewer.Stage)
 	}
@@ -332,31 +344,13 @@ func (s *Session) showLoginSummary() {
 		uid = *s.viewer.UID
 	}
 	s.term.Move(14, 0)
-	s.term.WriteRaw("\x1b[1;35m欢迎光临\x1b[1;40;33m【 北大未名站 】\x1b[m  \x1b[0;36mBDWM TimeGate · 标准 HTTP 怀旧网关\x1b[m")
+	s.term.WriteRaw("\x1b[1;35m欢迎光临\x1b[1;40;33m【 北大未名站 】\x1b[m")
 
 	s.term.Move(16, 0)
 	s.term.WriteRaw(fmt.Sprintf("\x1b[1;36m☆ 欢迎回到北大未名站，\x1b[1;33m%s\x1b[1;36m (UID: %d, Lv.%d, 文章数: %d)\x1b[m",
 		s.viewer.Nickname, uid, s.viewer.Level, s.viewer.PostCount))
 
-	var authDesc string
-	switch s.authMethod {
-	case "direct-vault":
-		authDesc = "本地终端直连（复用加密 Vault 会话）"
-	case "direct":
-		authDesc = "本地终端直连"
-	case "publickey":
-		authDesc = "SSH 公钥认证（复用加密 Vault 会话）"
-	case "password":
-		authDesc = "SSH 密码认证"
-	case "telnet":
-		authDesc = "本地 Telnet 登录"
-	}
 	row := 17
-	if authDesc != "" {
-		s.term.Move(row, 0)
-		s.term.WriteRaw(fmt.Sprintf("\x1b[1;32m☆ 接入方式: \x1b[37m%s\x1b[32m  编码: \x1b[36m%s\x1b[m", authDesc, strings.ToUpper(s.term.Encoding())))
-		row++
-	}
 	if s.viewer.Unread > 0 {
 		s.term.Move(row, 0)
 		s.term.WriteRaw(fmt.Sprintf("\x1b[1;33m☆ 您有 \x1b[1;31m%d\x1b[1;33m 条未读站内通知，可在主选单按 M 查看。\x1b[m", s.viewer.Unread))
@@ -484,7 +478,7 @@ func (s *Session) headlineRight() string {
 	if s.currentBoard != "" {
 		return "讨论区 [" + s.currentBoard + "]"
 	}
-	return "BDWM TimeGate"
+	return "bbs.pku.edu.cn"
 }
 
 func formatTimeShort(iso string) string {

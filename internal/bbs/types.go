@@ -349,7 +349,7 @@ type HotTopic struct {
 	HomeTopic
 	Author     AuthorView `json:"author"`
 	CreatedAt  string     `json:"createdAt"`
-	Popularity int        `json:"popularity"`
+	Popularity float64    `json:"popularity"`
 }
 
 type HotTopicsView struct {
@@ -534,14 +534,14 @@ type FriendList struct {
 }
 
 type PublicProfile struct {
-	UID       int    `json:"uid"`
-	Nickname  string `json:"nickname"`
-	Status    string `json:"status"`
-	Self      bool   `json:"self"`
-	Gender    string `json:"gender"`
-	Horoscope string `json:"horoscope"`
-	Level     int    `json:"level"`
-	Score     int    `json:"score"`
+	UID       int     `json:"uid"`
+	Nickname  string  `json:"nickname"`
+	Status    string  `json:"status"`
+	Self      bool    `json:"self"`
+	Gender    string  `json:"gender"`
+	Horoscope string  `json:"horoscope"`
+	Level     int     `json:"level"`
+	Score     float64 `json:"score"`
 	Activity  struct {
 		Visits       int     `json:"visits"`
 		LastLoginAt  *string `json:"lastLoginAt"`

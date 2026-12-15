@@ -16,27 +16,42 @@ const (
 	EncodingGB18030 = "gb18030"
 )
 
-var cjkCondition = &runewidth.Condition{EastAsianWidth: true}
+var (
+	cjkCondition  = &runewidth.Condition{EastAsianWidth: true}
+	utf8Condition = &runewidth.Condition{EastAsianWidth: false}
+)
 
-// RuneWidth returns the terminal column width of a rune using East Asian width
-// rules matching traditional BBS terminals (FTerm/CTerm/FQTerm/Welly).
-func RuneWidth(r rune) int {
+func conditionFor(encoding string) *runewidth.Condition {
+	if encoding == EncodingGB18030 {
+		return cjkCondition
+	}
+	return utf8Condition
+}
+
+// RuneWidthFor returns the terminal column width of r under encoding.
+func RuneWidthFor(r rune, encoding string) int {
 	if r == '\t' {
 		return 4
 	}
 	if r < 0x20 || r == 0x7f {
 		return 0
 	}
-	w := cjkCondition.RuneWidth(r)
+	w := conditionFor(encoding).RuneWidth(r)
 	if w < 0 {
 		return 0
 	}
 	return w
 }
 
-// StringWidth returns the visible column width of s, ignoring ANSI CSI SGR
-// escape sequences.
-func StringWidth(s string) int {
+// RuneWidth returns the terminal column width of a rune using standard UTF-8
+// Unicode width rules.
+func RuneWidth(r rune) int {
+	return RuneWidthFor(r, EncodingUTF8)
+}
+
+// StringWidthFor returns the visible column width of s under encoding, ignoring
+// ANSI CSI SGR escape sequences.
+func StringWidthFor(s, encoding string) int {
 	w := 0
 	inEsc := false
 	for i := 0; i < len(s); {
@@ -53,16 +68,21 @@ func StringWidth(s string) int {
 			continue
 		}
 		r, sz := utf8.DecodeRuneInString(s[i:])
-		w += RuneWidth(r)
+		w += RuneWidthFor(r, encoding)
 		i += sz
 	}
 	return w
 }
 
-// TruncateWidth truncates s (which may contain ANSI CSI sequences) so that its
-// visible display width does not exceed maxCols, preserving ANSI sequences and
-// appending a reset if truncated inside an escape state.
-func TruncateWidth(s string, maxCols int) string {
+// StringWidth returns the visible column width of s, ignoring ANSI CSI SGR
+// escape sequences.
+func StringWidth(s string) int {
+	return StringWidthFor(s, EncodingUTF8)
+}
+
+// TruncateWidthFor truncates s (which may contain ANSI CSI sequences) so that its
+// visible display width under encoding does not exceed maxCols.
+func TruncateWidthFor(s string, maxCols int, encoding string) string {
 	if maxCols <= 0 {
 		return ""
 	}
@@ -87,7 +107,7 @@ func TruncateWidth(s string, maxCols int) string {
 			continue
 		}
 		r, sz := utf8.DecodeRuneInString(s[i:])
-		rw := RuneWidth(r)
+		rw := RuneWidthFor(r, encoding)
 		if w+rw > maxCols {
 			if usedEsc {
 				out.WriteString("\x1b[m")
@@ -99,6 +119,13 @@ func TruncateWidth(s string, maxCols int) string {
 		i += sz
 	}
 	return out.String()
+}
+
+// TruncateWidth truncates s (which may contain ANSI CSI sequences) so that its
+// visible display width does not exceed maxCols, preserving ANSI sequences and
+// appending a reset if truncated inside an escape state.
+func TruncateWidth(s string, maxCols int) string {
+	return TruncateWidthFor(s, maxCols, EncodingUTF8)
 }
 
 // PadRight truncates or right-pads s with spaces to exactly width columns.
