@@ -61,9 +61,10 @@ func NewServer(cfg config.Config, v *vault.Vault, handler SessionHandler) (*Serv
 	}
 
 	sc := &ssh.ServerConfig{
-		ServerVersion:     "SSH-2.0-bdwmtimegate_0.1",
-		PasswordCallback:  s.passwordCallback,
-		PublicKeyCallback: s.publicKeyCallback,
+		ServerVersion:               "SSH-2.0-bdwmtimegate_0.1",
+		PasswordCallback:            s.passwordCallback,
+		KeyboardInteractiveCallback: s.keyboardInteractiveCallback,
+		PublicKeyCallback:           s.publicKeyCallback,
 		AuthLogCallback: func(conn ssh.ConnMetadata, method string, err error) {
 			if err != nil {
 				log.Printf("ssh auth %s user=%q from=%s: %v", method, conn.User(), conn.RemoteAddr(), err)
@@ -139,7 +140,7 @@ func (s *Server) passwordCallback(conn ssh.ConnMetadata, password []byte) (*ssh.
 		}
 	}
 
-	client, err := bbs.NewClient(s.cfg.BaseURL, s.cfg.UserAgent, s.cfg.ExtraCookie)
+	client, err := bbs.NewClient(s.cfg.BaseURL, s.cfg.UserAgent, s.cfg.ExtraCookie, s.cfg.ResolveAddr)
 	if err != nil {
 		return nil, err
 	}
@@ -187,6 +188,77 @@ func (s *Server) passwordCallback(conn ssh.ConnMetadata, password []byte) (*ssh.
 	return &ssh.Permissions{Extensions: map[string]string{"auth": "password"}}, nil
 }
 
+func (s *Server) keyboardInteractiveCallback(conn ssh.ConnMetadata, challenge ssh.KeyboardInteractiveChallenge) (*ssh.Permissions, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	sshUser := conn.User()
+	contact := sshUser
+	prefEnc := s.cfg.DefaultEncoding
+	if s.vault != nil {
+		if acc, err := s.vault.GetAccount(sshUser); err == nil {
+			if acc.Contact != "" {
+				contact = acc.Contact
+			}
+			if acc.Encoding != "" {
+				prefEnc = acc.Encoding
+			}
+		}
+	}
+
+	answers, err := challenge(sshUser, "PKU BDWM BBS Login", []string{"Password: "}, []bool{false})
+	if err != nil || len(answers) != 1 || answers[0] == "" {
+		return nil, errors.New("password required")
+	}
+	password := answers[0]
+
+	client, err := bbs.NewClient(s.cfg.BaseURL, s.cfg.UserAgent, s.cfg.ExtraCookie, s.cfg.ResolveAddr)
+	if err != nil {
+		return nil, err
+	}
+	next, err := client.Login(ctx, contact, password, "", true)
+	if err != nil {
+		return nil, fmt.Errorf("BBS login failed: %w", err)
+	}
+
+	if next.Next == "otp" {
+		otpAns, err := challenge(sshUser, "", []string{"Two-step Verification Code (6-digit TOTP): "}, []bool{false})
+		if err != nil || len(otpAns) != 1 || otpAns[0] == "" {
+			return nil, errors.New("TOTP code required")
+		}
+		if _, err := client.VerifyOTP(ctx, otpAns[0]); err != nil {
+			return nil, fmt.Errorf("BBS TOTP verification failed: %w", err)
+		}
+	}
+
+	viewer, err := client.Session(ctx)
+	if err != nil || viewer == nil {
+		return nil, errors.New("BBS session verification failed")
+	}
+
+	ac := &AuthContext{
+		SSHUser:      sshUser,
+		Contact:      contact,
+		AuthMethod:   "password",
+		Client:       client,
+		Viewer:       viewer,
+		PreferredEnc: prefEnc,
+	}
+	if s.vault != nil {
+		cName, cTok, cExp := client.SessionCookie()
+		uid := 0
+		if viewer.UID != nil {
+			uid = *viewer.UID
+		}
+		_ = s.vault.SaveSession(sshUser, contact, uid, viewer.Nickname, cName, cTok, cExp, prefEnc)
+		if s.cfg.StorePasswords {
+			_ = s.vault.SetStoredPassword(sshUser, contact, password)
+		}
+	}
+	s.storeAuth(conn.SessionID(), ac)
+	return &ssh.Permissions{Extensions: map[string]string{"auth": "keyboard-interactive"}}, nil
+}
+
 func (s *Server) publicKeyCallback(conn ssh.ConnMetadata, key ssh.PublicKey) (*ssh.Permissions, error) {
 	if s.vault == nil {
 		return nil, errors.New("vault disabled")
@@ -207,7 +279,7 @@ func (s *Server) publicKeyCallback(conn ssh.ConnMetadata, key ssh.PublicKey) (*s
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 
-	client, err := bbs.NewClient(s.cfg.BaseURL, s.cfg.UserAgent, s.cfg.ExtraCookie)
+	client, err := bbs.NewClient(s.cfg.BaseURL, s.cfg.UserAgent, s.cfg.ExtraCookie, s.cfg.ResolveAddr)
 	if err == nil {
 		if acc, err := s.vault.GetAccount(conn.User()); err == nil {
 			if acc.Contact != "" {
@@ -361,7 +433,7 @@ func (s *Server) handleSessionChannel(ctx context.Context, ch ssh.Channel, reqs 
 			}
 			cmd := string(req.Payload[4 : 4+cmdLen])
 			_ = req.Reply(true, nil)
-			code := s.handleExec(ch, auth.SSHUser, cmd)
+			code := s.handleExec(ch, auth, cmd)
 			sendExitStatus(ch, code)
 			return
 

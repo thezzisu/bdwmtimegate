@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/cookiejar"
 	"net/url"
@@ -35,7 +36,9 @@ type Client struct {
 }
 
 // NewClient constructs a BBS HTTP client with an isolated cookie jar.
-func NewClient(baseURL, userAgent, extraCookie string) (*Client, error) {
+// Optional resolveAddr overrides the dialed TCP address (e.g. "115.27.246.66:443")
+// while preserving strict TLS SNI and certificate verification for baseURL's host.
+func NewClient(baseURL, userAgent, extraCookie string, resolveAddr ...string) (*Client, error) {
 	u, err := url.Parse(strings.TrimRight(baseURL, "/"))
 	if err != nil || u.Scheme == "" || u.Host == "" {
 		return nil, fmt.Errorf("invalid BBS base URL %q", baseURL)
@@ -43,6 +46,14 @@ func NewClient(baseURL, userAgent, extraCookie string) (*Client, error) {
 	jar, err := cookiejar.New(nil)
 	if err != nil {
 		return nil, err
+	}
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	if len(resolveAddr) > 0 && strings.TrimSpace(resolveAddr[0]) != "" {
+		override := strings.TrimSpace(resolveAddr[0])
+		dialer := &net.Dialer{Timeout: 15 * time.Second, KeepAlive: 30 * time.Second}
+		transport.DialContext = func(ctx context.Context, network, _ string) (net.Conn, error) {
+			return dialer.DialContext(ctx, network, override)
+		}
 	}
 	c := &Client{
 		baseURL: u,
@@ -55,8 +66,9 @@ func NewClient(baseURL, userAgent, extraCookie string) (*Client, error) {
 		}(),
 		jar: jar,
 		httpClient: &http.Client{
-			Jar:     jar,
-			Timeout: 25 * time.Second,
+			Jar:       jar,
+			Transport: transport,
+			Timeout:   25 * time.Second,
 		},
 	}
 	if strings.TrimSpace(extraCookie) != "" {

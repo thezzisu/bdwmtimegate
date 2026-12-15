@@ -76,7 +76,7 @@ func (s *Session) ensureAuthenticated(auth sshgate.AuthContext) error {
 	// Case 3: Telnet or SSH pubkey whose vaulted session expired without a stored password.
 	var err error
 	if s.client == nil {
-		s.client, err = bbs.NewClient(s.cfg.BaseURL, s.cfg.UserAgent, s.cfg.ExtraCookie)
+		s.client, err = bbs.NewClient(s.cfg.BaseURL, s.cfg.UserAgent, s.cfg.ExtraCookie, s.cfg.ResolveAddr)
 		if err != nil {
 			s.term.Write("\x1b[1;31m初始化 HTTP 客户端失败: " + err.Error() + "\x1b[m\n")
 			_ = s.term.Flush()

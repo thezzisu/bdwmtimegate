@@ -150,3 +150,112 @@ func TestSSHPasswordCopyIDAndPubkeySessionReuse(t *testing.T) {
 		t.Fatalf("unexpected pubkey session reuse: method=%q nick=%q out=%q", seenMethod, seenNickname, stdout.String())
 	}
 }
+
+func TestSSHKeyboardInteractiveOTPAndPendingOTPExecBlocked(t *testing.T) {
+	const nonce = "0123456789abcdef0123456789abcdef0123456789abcdef"
+	const sessTok = "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+	uid := 888
+
+	bbsSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/auth/flow":
+			http.SetCookie(w, &http.Cookie{Name: "bbs_login_request", Value: nonce, Path: "/"})
+			_ = json.NewEncoder(w).Encode(bbs.AuthFlow{Token: nonce})
+		case "/api/auth/login":
+			http.SetCookie(w, &http.Cookie{Name: "bbs_login_otp", Value: "otp_pending", Path: "/"})
+			_ = json.NewEncoder(w).Encode(bbs.AuthNext{Next: "otp"})
+		case "/api/auth/otp":
+			var body map[string]string
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			if body["otp"] != "654321" {
+				http.Error(w, `{"message":"bad otp"}`, http.StatusUnauthorized)
+				return
+			}
+			http.SetCookie(w, &http.Cookie{Name: "bbs_session", Value: sessTok, Path: "/", MaxAge: 86400})
+			_ = json.NewEncoder(w).Encode(bbs.AuthNext{Next: "session"})
+		case "/api/session":
+			ck, err := r.Cookie("bbs_session")
+			if err != nil || ck.Value != sessTok {
+				_, _ = w.Write([]byte("null"))
+				return
+			}
+			_ = json.NewEncoder(w).Encode(bbs.Viewer{CSRF: "csrf_otp", Stage: "bbs", UID: &uid, Nickname: "双因素用户"})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer bbsSrv.Close()
+
+	dir := t.TempDir()
+	v, err := vault.Create(filepath.Join(dir, "vault.db"), []byte("vault-pass"))
+	if err != nil {
+		t.Fatalf("vault.Create: %v", err)
+	}
+	defer v.Close()
+
+	cfg := config.Default()
+	cfg.BaseURL = bbsSrv.URL
+	cfg.DataDir = dir
+
+	srv, err := NewServer(cfg, v, func(ctx context.Context, term *termio.Terminal, auth AuthContext) {})
+	if err != nil {
+		t.Fatalf("NewServer: %v", err)
+	}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("Listen: %v", err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go func() { _ = srv.Serve(ctx, ln) }()
+
+	// 1. Password-only auth when OTP is pending must NOT allow exec (fail-closed).
+	pwOnly, err := ssh.Dial("tcp", ln.Addr().String(), &ssh.ClientConfig{
+		User:            "otpuser",
+		Auth:            []ssh.AuthMethod{ssh.Password("anypass")},
+		HostKeyCallback: ssh.InsecureIgnoreHostKey(),
+	})
+	if err != nil {
+		t.Fatalf("ssh.Dial password-only: %v", err)
+	}
+	s1, _ := pwOnly.NewSession()
+	out1, err1 := s1.CombinedOutput("list-keys")
+	_ = s1.Close()
+	_ = pwOnly.Close()
+	if err1 == nil || !strings.Contains(string(out1), "two-step verification (TOTP) is required") {
+		t.Fatalf("expected fail-closed exec rejection while OTP pending, got out=%q err=%v", string(out1), err1)
+	}
+
+	// 2. keyboard-interactive completes Password + TOTP and allows ssh-copy-id exec.
+	pub, _, _ := ed25519.GenerateKey(rand.Reader)
+	sshPub, _ := ssh.NewPublicKey(pub)
+	keyLine := strings.TrimSpace(string(ssh.MarshalAuthorizedKey(sshPub))) + " otp@host\n"
+
+	kiClient, err := ssh.Dial("tcp", ln.Addr().String(), &ssh.ClientConfig{
+		User: "otpuser",
+		Auth: []ssh.AuthMethod{ssh.KeyboardInteractive(func(user, instruction string, questions []string, echos []bool) ([]string, error) {
+			ans := make([]string, len(questions))
+			for i, q := range questions {
+				if strings.Contains(strings.ToLower(q), "totp") {
+					ans[i] = "654321"
+				} else {
+					ans[i] = "anypass"
+				}
+			}
+			return ans, nil
+		})},
+		HostKeyCallback: ssh.InsecureIgnoreHostKey(),
+	})
+	if err != nil {
+		t.Fatalf("ssh.Dial keyboard-interactive: %v", err)
+	}
+	defer kiClient.Close()
+
+	s2, _ := kiClient.NewSession()
+	s2.Stdin = bytes.NewBufferString(keyLine)
+	out2, err2 := s2.CombinedOutput(`exec sh -c 'umask 077; mkdir -p .ssh && cat >> .ssh/authorized_keys'`)
+	_ = s2.Close()
+	if err2 != nil || !strings.Contains(string(out2), "installed 1 key") {
+		t.Fatalf("keyboard-interactive ssh-copy-id failed: out=%q err=%v", string(out2), err2)
+	}
+}

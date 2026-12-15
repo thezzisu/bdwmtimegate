@@ -39,6 +39,9 @@ ssh -p 2222 your_account@127.0.0.1
 
 # Optional: register your SSH public key via ssh-copy-id for passwordless reconnection:
 ssh-copy-id -p 2222 your_account@127.0.0.1
+
+# For accounts with 2FA (6-digit TOTP) enabled, use keyboard-interactive so ssh-copy-id prompts for both password and TOTP:
+ssh-copy-id -p 2222 -o PreferredAuthentications=keyboard-interactive your_account@127.0.0.1
 ```
 
 Connect with vintage clients (FTerm / CTerm / FQTerm / Welly):

@@ -39,6 +39,7 @@ type Config struct {
 	DefaultEncoding   string
 	UserAgent         string
 	ExtraCookie       string
+	ResolveAddr       string // optional host:port dial override while keeping strict TLS SNI/cert checks
 }
 
 // DefaultDataDir returns the XDG/user data directory for bdwmtimegate.

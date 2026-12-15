@@ -23,11 +23,16 @@ func isSSHCopyIDCommand(cmd string) bool {
 
 // handleExec handles non-interactive SSH exec requests, including ssh-copy-id
 // and lightweight key-management subcommands (add-key, list-keys, del-key).
-func (s *Server) handleExec(ch ssh.Channel, sshUser, command string) uint32 {
+func (s *Server) handleExec(ch ssh.Channel, auth AuthContext, command string) uint32 {
+	if auth.PendingOTP {
+		fmt.Fprintln(ch.Stderr(), "bdwmtimegate: two-step verification (TOTP) is required before exec/ssh-copy-id; retry with -o PreferredAuthentications=keyboard-interactive or add the key inside I -> K")
+		return 1
+	}
 	if s.vault == nil {
 		fmt.Fprintln(ch.Stderr(), "bdwmtimegate: encrypted vault is disabled; SSH public key storage is unavailable")
 		return 1
 	}
+	sshUser := auth.SSHUser
 
 	trimmed := strings.TrimSpace(command)
 	if isSSHCopyIDCommand(trimmed) {
