@@ -39,6 +39,7 @@ func main() {
 	flag.StringVar(&cfg.DefaultEncoding, "encoding", envOr("BDWMTIMEGATE_ENCODING", cfg.DefaultEncoding), "Default terminal encoding: utf-8 or gb18030")
 	flag.StringVar(&cfg.ExtraCookie, "extra-cookie", os.Getenv("BDWMTIMEGATE_EXTRA_COOKIE"), "Optional extra Cookie header pair(s) sent to upstream (e.g. staging gate)")
 	flag.StringVar(&cfg.ResolveAddr, "resolve", os.Getenv("BDWMTIMEGATE_RESOLVE"), "Optional upstream TCP address override (e.g. 115.27.246.66:443) keeping strict TLS verification")
+	flag.BoolVar(&cfg.SkipIntro, "skip-intro", false, "Skip classic PKU gate welcome art and Top-10 intro screens on login")
 	flag.Parse()
 
 	cfg.Mode = config.Mode(modeStr)

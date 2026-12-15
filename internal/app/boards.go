@@ -2,7 +2,9 @@ package app
 
 import (
 	"fmt"
+	"sort"
 	"strings"
+	"sync"
 
 	"github.com/thezzisu/bdwmtimegate/internal/bbs"
 	"github.com/thezzisu/bdwmtimegate/internal/codec"
@@ -328,10 +330,8 @@ func (s *Session) runBoardList(title string, boards []bbs.BoardCard, isFavorites
 				s.promptSelectBoard()
 			case 'a':
 				if isFavorites {
-					slug, ok, _ := s.term.ReadLine(tr-1, 0, "\x1b[1;33m输入要收藏的版面名: \x1b[m", "", 32, false)
-					if ok && strings.TrimSpace(slug) != "" {
-						resolved := s.resolveBoardSlug(strings.TrimSpace(slug))
-						if _, err := s.client.ToggleFavoriteBoard(s.ctx, resolved, "add"); err != nil {
+					if slug, ok := s.pickBoardAutocomplete("请输入要收藏的讨论区名称", false); ok {
+						if _, err := s.client.ToggleFavoriteBoard(s.ctx, slug, "add"); err != nil {
 							_ = s.term.PressAnyKey("添加收藏失败: " + err.Error())
 						} else {
 							return true
@@ -370,21 +370,284 @@ func (s *Session) runBoardList(title string, boards []bbs.BoardCard, isFavorites
 	}
 }
 
-func (s *Session) promptSelectBoard() {
-	tr, _ := s.term.Size()
-	val, ok, err := s.term.ReadLine(tr-1, 0, "\x1b[1;33m请输入讨论区名称 (空输入进当前版): \x1b[m", "", 32, false)
-	if err != nil || !ok {
-		return
+func (s *Session) ensureAllBoardsLoaded() []bbs.BoardCard {
+	if s.allBoardsLoaded {
+		return s.allBoards
 	}
-	q := strings.TrimSpace(val)
-	if q == "" {
-		if s.currentBoard != "" {
-			s.openBoard(s.currentBoard)
+	root, err := s.client.Boards(s.ctx, "")
+	if err != nil {
+		return nil
+	}
+	seen := make(map[string]bbs.BoardCard)
+	for _, g := range root.Groups {
+		for _, b := range g.Boards {
+			seen[strings.ToLower(b.Slug)] = b
 		}
-		return
 	}
-	slug := s.resolveBoardSlug(q)
-	s.openBoard(slug)
+
+	// Fetch all sections concurrently (capped to avoid burst) so 700+ boards load in ~100ms.
+	var mu sync.Mutex
+	var wg sync.WaitGroup
+	sem := make(chan struct{}, 6)
+	for _, sec := range root.Sections {
+		secSlug := sec.Slug
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			sem <- struct{}{}
+			defer func() { <-sem }()
+			if sub, err := s.client.Boards(s.ctx, secSlug); err == nil {
+				mu.Lock()
+				for _, g := range sub.Groups {
+					for _, b := range g.Boards {
+						seen[strings.ToLower(b.Slug)] = b
+					}
+				}
+				mu.Unlock()
+			}
+		}()
+	}
+	wg.Wait()
+
+	list := make([]bbs.BoardCard, 0, len(seen))
+	for _, b := range seen {
+		list = append(list, b)
+	}
+	sort.Slice(list, func(i, j int) bool {
+		return strings.ToLower(list[i].Slug) < strings.ToLower(list[j].Slug)
+	})
+	s.allBoards = list
+	s.allBoardsLoaded = true
+	return s.allBoards
+}
+
+func filterBoardsForAutocomplete(boards []bbs.BoardCard, query string) []bbs.BoardCard {
+	q := strings.ToLower(strings.TrimSpace(query))
+	if q == "" {
+		return boards
+	}
+	var prefixMatches []bbs.BoardCard
+	var subMatches []bbs.BoardCard
+	for _, b := range boards {
+		sl := strings.ToLower(b.Slug)
+		el := strings.ToLower(b.EngName)
+		nl := strings.ToLower(b.Name)
+		if strings.HasPrefix(sl, q) || (el != "" && strings.HasPrefix(el, q)) {
+			prefixMatches = append(prefixMatches, b)
+		} else if strings.Contains(sl, q) || strings.Contains(nl, q) {
+			subMatches = append(subMatches, b)
+		}
+	}
+	if len(prefixMatches) > 0 {
+		return prefixMatches
+	}
+	return subMatches
+}
+
+func commonSlugPrefix(boards []bbs.BoardCard) string {
+	if len(boards) == 0 {
+		return ""
+	}
+	p := boards[0].Slug
+	for _, b := range boards[1:] {
+		maxLen := len(p)
+		if len(b.Slug) < maxLen {
+			maxLen = len(b.Slug)
+		}
+		i := 0
+		for i < maxLen && strings.EqualFold(p[i:i+1], b.Slug[i:i+1]) {
+			i++
+		}
+		p = p[:i]
+		if p == "" {
+			break
+		}
+	}
+	return p
+}
+
+// pickBoardAutocomplete implements the classic legacy BoardAutoCompleteJob:
+// Space/Tab extends to the longest common prefix and renders a multi-column
+// candidate list below a classic inverted "===== 列表 =====" bar; "#" searches
+// boards by Chinese name/description.
+func (s *Session) pickBoardAutocomplete(promptLabel string, allowEmptyCurrent bool) (string, bool) {
+	boards := s.ensureAllBoardsLoaded()
+	var query []rune
+	showList := false
+	statusMsg := ""
+
+	for {
+		tr, tc := s.term.Size()
+		qStr := string(query)
+		matches := filterBoardsForAutocomplete(boards, qStr)
+
+		s.term.Clear()
+		s.term.DrawHeadline("[选择讨论区]", s.headlineMiddle(), s.headlineRight())
+		s.term.Move(1, 0)
+		prompt := fmt.Sprintf("\x1b[1;33m%s: \x1b[m", promptLabel)
+		s.term.WriteRaw(prompt + qStr)
+		s.term.ClearEOL()
+
+		s.term.Move(2, 0)
+		hint := "\x1b[0;36m<按空格键自动补全并列出候选版面，输入 # 回车按中文搜索，Esc 取消>\x1b[m"
+		if allowEmptyCurrent && s.currentBoard != "" {
+			hint = fmt.Sprintf("\x1b[0;36m<空格补全/列候选，空回车进 [%s]，# 按中文搜，Esc 取消>\x1b[m", s.currentBoard)
+		}
+		s.term.WriteRaw(codec.TruncateWidth(hint, tc))
+
+		if showList {
+			s.term.Move(3, 0)
+			bar := strings.Repeat("=", (tc-6)/2) + " 列表 " + strings.Repeat("=", tc-6-(tc-6)/2)
+			s.term.WriteRaw("\x1b[47;30m" + codec.TruncateWidth(bar, tc) + "\x1b[m")
+
+			availRows := tr - 5
+			if availRows < 1 {
+				availRows = 1
+			}
+			if len(matches) == 0 {
+				s.term.Move(4, 2)
+				s.term.WriteRaw("\x1b[1;31m(没有匹配的讨论区)\x1b[m")
+			} else {
+				// Multi-column layout matching legacy autocompletejob.cc
+				colWidth := 26
+				if tc < 54 {
+					colWidth = tc
+				}
+				numCols := tc / colWidth
+				if numCols < 1 {
+					numCols = 1
+				}
+				shown := 0
+				for c := 0; c < numCols && shown < len(matches); c++ {
+					for r := 0; r < availRows && shown < len(matches); r++ {
+						b := matches[shown]
+						label := b.Slug
+						if b.Name != "" && !strings.EqualFold(b.Name, b.Slug) {
+							label = fmt.Sprintf("%-14s\x1b[0;36m%s\x1b[m", codec.TruncateWidth(b.Slug, 14), codec.TruncateWidth(b.Name, 10))
+						}
+						s.term.Move(4+r, c*colWidth)
+						s.term.WriteRaw(codec.TruncateWidth(label, colWidth-1))
+						shown++
+					}
+				}
+				if shown < len(matches) {
+					s.term.DrawTailline(fmt.Sprintf(" -- 还有 (已显示 %d / 共 %d 个匹配，请继续输入缩小范围) --", shown, len(matches)))
+				} else {
+					s.term.DrawTailline(fmt.Sprintf(" 共匹配 %d 个讨论区 · 空格补全 · 回车进入 · Esc 取消", len(matches)))
+				}
+			}
+		} else if statusMsg != "" {
+			s.term.DrawTailline(" \x1b[1;31m" + statusMsg + "\x1b[m")
+		} else {
+			s.term.DrawTailline(fmt.Sprintf(" 已索引 %d 个可读版面 · 匹配 %d 个 · 按空格键自动补全", len(boards), len(matches)))
+		}
+
+		// Keep cursor right at the end of the input on row 1.
+		cursorCol := codec.StringWidth(prompt) + codec.StringWidth(qStr)
+		if cursorCol >= tc {
+			cursorCol = tc - 1
+		}
+		s.term.Move(1, cursorCol)
+		if err := s.term.Flush(); err != nil {
+			return "", false
+		}
+
+		k, err := s.term.ReadKey()
+		if err != nil {
+			return "", false
+		}
+		statusMsg = ""
+
+		switch k.Type {
+		case termio.KeyEsc:
+			return "", false
+		case termio.KeyCtrl:
+			if k.Rune == 'C' {
+				return "", false
+			}
+			if k.Rune == 'U' {
+				query = nil
+				showList = false
+			}
+		case termio.KeyBackspace:
+			if len(query) > 0 {
+				query = query[:len(query)-1]
+			}
+		case termio.KeyTab:
+			// Treat Tab identically to Space autocomplete.
+			if len(matches) > 0 {
+				lcp := commonSlugPrefix(matches)
+				if len(lcp) > len(qStr) && strings.HasPrefix(strings.ToLower(lcp), strings.ToLower(qStr)) {
+					query = []rune(lcp)
+				}
+			}
+			showList = true
+		case termio.KeyEnter:
+			trimmed := strings.TrimSpace(qStr)
+			if trimmed == "" {
+				if allowEmptyCurrent && s.currentBoard != "" {
+					return s.currentBoard, true
+				}
+				return "", false
+			}
+			if trimmed == "#" {
+				kw, ok, _ := s.term.ReadLine(tr-1, 0, "\x1b[1;33m按中文名称/简介搜寻版面: \x1b[m", "", 30, false)
+				if ok && strings.TrimSpace(kw) != "" {
+					kwL := strings.ToLower(strings.TrimSpace(kw))
+					var found []bbs.BoardCard
+					for _, b := range boards {
+						if strings.Contains(strings.ToLower(b.Name), kwL) ||
+							strings.Contains(strings.ToLower(b.Slug), kwL) ||
+							strings.Contains(strings.ToLower(b.Description), kwL) {
+							found = append(found, b)
+						}
+					}
+					if len(found) == 1 {
+						return found[0].Slug, true
+					}
+					if len(found) > 1 {
+						s.runBoardList("[搜版结果: "+strings.TrimSpace(kw)+"]", found, false)
+						return "", false
+					}
+					statusMsg = "未找到包含该关键字的版面"
+				}
+				continue
+			}
+			for _, b := range matches {
+				if strings.EqualFold(b.Slug, trimmed) || strings.EqualFold(b.EngName, trimmed) || b.Name == trimmed {
+					return b.Slug, true
+				}
+			}
+			if len(matches) == 1 {
+				return matches[0].Slug, true
+			}
+			if resolved := s.resolveBoardSlug(trimmed); resolved != "" {
+				return resolved, true
+			}
+			statusMsg = "未找到匹配的讨论区，请按空格查看候选"
+			showList = true
+		case termio.KeyRune:
+			if k.Rune == ' ' {
+				if len(matches) > 0 {
+					lcp := commonSlugPrefix(matches)
+					if len(lcp) > len(qStr) && strings.HasPrefix(strings.ToLower(lcp), strings.ToLower(qStr)) {
+						query = []rune(lcp)
+					}
+				}
+				showList = true
+				continue
+			}
+			if len(query) < 40 {
+				query = append(query, k.Rune)
+			}
+		}
+	}
+}
+
+func (s *Session) promptSelectBoard() {
+	if slug, ok := s.pickBoardAutocomplete("请输入讨论区名称", true); ok {
+		s.openBoard(slug)
+	}
 }
 
 func (s *Session) resolveBoardSlug(input string) string {

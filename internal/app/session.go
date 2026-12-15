@@ -26,8 +26,10 @@ type Session struct {
 	contact      string
 	authMethod   string
 	loginTime    time.Time
-	currentBoard string
-	allBoards    []bbs.BoardCard
+	currentBoard    string
+	allBoards       []bbs.BoardCard
+	allBoardsLoaded bool
+	memClips        [8]string
 }
 
 // Run executes the complete lifecycle of one Term connection from welcome/auth
@@ -51,7 +53,10 @@ func Run(ctx context.Context, cfg config.Config, v *vault.Vault, term *termio.Te
 	if err := s.ensureAuthenticated(auth); err != nil {
 		return
 	}
-	s.showLoginSummary()
+	if !s.cfg.SkipIntro {
+		s.showLoginSummary()
+		s.showTopTenIntro()
+	}
 	s.runMainMenu()
 }
 
@@ -254,12 +259,19 @@ func (s *Session) persistSession(passwordToStore string) {
 
 func (s *Session) showLoginSummary() {
 	s.term.Clear()
-	s.term.Write(welcomeBanner)
+	for i, line := range classicWelcomeGateArt {
+		s.term.Move(i, 0)
+		s.term.WriteRaw(line)
+	}
 	uid := 0
 	if s.viewer.UID != nil {
 		uid = *s.viewer.UID
 	}
-	s.term.Write(fmt.Sprintf("\n\x1b[1;36m☆ 欢迎回到北大未名站，\x1b[1;33m%s\x1b[1;36m (UID: %d, Lv.%d, 文章数: %d)\x1b[m\n",
+	s.term.Move(14, 0)
+	s.term.WriteRaw("\x1b[1;35m欢迎光临\x1b[1;40;33m【 北大未名站 】\x1b[m  \x1b[0;36mBDWM TimeGate · 标准 HTTP 怀旧网关\x1b[m")
+
+	s.term.Move(16, 0)
+	s.term.WriteRaw(fmt.Sprintf("\x1b[1;36m☆ 欢迎回到北大未名站，\x1b[1;33m%s\x1b[1;36m (UID: %d, Lv.%d, 文章数: %d)\x1b[m",
 		s.viewer.Nickname, uid, s.viewer.Level, s.viewer.PostCount))
 
 	var authDesc string
@@ -271,26 +283,102 @@ func (s *Session) showLoginSummary() {
 	case "telnet":
 		authDesc = "本地 Telnet 登录"
 	}
+	row := 17
 	if authDesc != "" {
-		s.term.Write(fmt.Sprintf("\x1b[1;32m☆ 接入方式: \x1b[37m%s\x1b[32m  编码: \x1b[36m%s\x1b[m\n", authDesc, strings.ToUpper(s.term.Encoding())))
+		s.term.Move(row, 0)
+		s.term.WriteRaw(fmt.Sprintf("\x1b[1;32m☆ 接入方式: \x1b[37m%s\x1b[32m  编码: \x1b[36m%s\x1b[m", authDesc, strings.ToUpper(s.term.Encoding())))
+		row++
 	}
 	if s.viewer.Unread > 0 {
-		s.term.Write(fmt.Sprintf("\x1b[1;33m☆ 您有 \x1b[1;31m%d\x1b[1;33m 条未读站内通知，可在主选单按 M 查看。\x1b[m\n", s.viewer.Unread))
+		s.term.Move(row, 0)
+		s.term.WriteRaw(fmt.Sprintf("\x1b[1;33m☆ 您有 \x1b[1;31m%d\x1b[1;33m 条未读站内通知，可在主选单按 M 查看。\x1b[m", s.viewer.Unread))
+		row++
 	}
-
 	if logins, err := s.client.LoginEvents(s.ctx, "login"); err == nil && len(logins) > 0 {
 		idx := 0
 		if len(logins) >= 2 {
 			idx = 1
 		}
-		s.term.Write(fmt.Sprintf("\x1b[1;36m☆ 上次连线记录: \x1b[33m%s\x1b[36m  来自 \x1b[33m%s\x1b[m\n",
+		s.term.Move(row, 0)
+		s.term.WriteRaw(fmt.Sprintf("\x1b[1;36m☆ 上次连线时间为 \x1b[33m%s\x1b[36m  来自 \x1b[33m%s\x1b[m",
 			formatTimeShort(logins[idx].At), logins[idx].IP))
+		row++
 	}
-	if errs, err := s.client.LoginEvents(s.ctx, "passerr"); err == nil && len(errs) > 0 {
-		s.term.Write(fmt.Sprintf("\x1b[1;31m☆ 注意: 最近有 %d 条密码错误记录，可在 I 个人工具箱查看。\x1b[m\n", len(errs)))
+	if errs, err := s.client.LoginEvents(s.ctx, "passerr"); err == nil && len(errs) > 0 && row < 22 {
+		s.term.Move(row, 0)
+		s.term.WriteRaw(fmt.Sprintf("\x1b[1;31m☆ 注意: 最近有 %d 条密码错误记录，可在 I 个人工具箱查看。\x1b[m", len(errs)))
 	}
 
-	_ = s.term.PressAnyKey("按任意键进入主选单...")
+	_ = s.term.PressAnyKey("欢迎 " + s.viewer.Nickname + " 上站！按任意键继续...")
+}
+
+// showTopTenIntro renders the classic "-----===== 本日十大热门话题 =====-----"
+// login intro screen populated live from the new BBS API.
+func (s *Session) showTopTenIntro() {
+	var topics []bbs.HotTopic
+	if hot, err := s.client.HotTopics(s.ctx); err == nil && len(hot.Topics) > 0 {
+		topics = hot.Topics
+	} else if home, err := s.client.Home(s.ctx); err == nil && len(home.TopTen) > 0 {
+		for _, t := range home.TopTen {
+			topics = append(topics, bbs.HotTopic{HomeTopic: t})
+		}
+	}
+	if len(topics) == 0 {
+		return
+	}
+	if len(topics) > 10 {
+		topics = topics[:10]
+	}
+
+	_, cols := s.term.Size()
+	s.term.Clear()
+	s.term.Move(0, 0)
+	s.term.WriteRaw("\x1b[1;33m" + codec.Center("-----===== 本日十大热门话题 =====-----", cols) + "\x1b[m")
+
+	for i, t := range topics {
+		r := 2 + i*2
+		if r+1 >= 23 {
+			break
+		}
+		boardLabel := t.BoardName
+		if t.BoardSlug != "" {
+			boardLabel = t.BoardName + "(" + t.BoardSlug + ")"
+		}
+		author := t.Author.Nickname
+		if author == "" {
+			author = "-"
+		}
+		line1 := fmt.Sprintf(" \x1b[1;37m第\x1b[1;31m%2d\x1b[1;37m名\x1b[m  信区: \x1b[1;36m%s\x1b[m  作者: \x1b[1;32m%s\x1b[m",
+			i+1, codec.PadRight(boardLabel, 24), codec.TruncateWidth(author, 16))
+		if t.CreatedAt != "" {
+			line1 += "  \x1b[0;37m[" + formatTimeShort(t.CreatedAt) + "]\x1b[m"
+		}
+		line2 := fmt.Sprintf("        标  题: \x1b[1;33m%s\x1b[m", t.Title)
+		s.term.Move(r, 0)
+		s.term.WriteRaw(codec.TruncateWidth(line1, cols))
+		s.term.Move(r+1, 0)
+		s.term.WriteRaw(codec.TruncateWidth(line2, cols))
+	}
+
+	s.term.DrawTailline("  按 1-9/0 直接阅读对应十大话题，或按其他任意键进入主选单...  ")
+	if err := s.term.Flush(); err != nil {
+		return
+	}
+	k, err := s.term.ReadKey()
+	if err != nil {
+		return
+	}
+	if k.Type == termio.KeyRune {
+		idx := -1
+		if k.Rune >= '1' && k.Rune <= '9' {
+			idx = int(k.Rune - '1')
+		} else if k.Rune == '0' {
+			idx = 9
+		}
+		if idx >= 0 && idx < len(topics) {
+			s.readTopic(topics[idx].TopicID, 0)
+		}
+	}
 }
 
 func (s *Session) refreshViewer() {

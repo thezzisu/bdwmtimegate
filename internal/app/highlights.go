@@ -14,13 +14,9 @@ func (s *Session) openBoardHighlightsPicker() {
 		s.runBoardHighlights(s.currentBoard, s.currentBoard, 0)
 		return
 	}
-	tr, _ := s.term.Size()
-	val, ok, _ := s.term.ReadLine(tr-1, 0, "\x1b[1;33m请输入要浏览精华区的版名: \x1b[m", "", 32, false)
-	if !ok || strings.TrimSpace(val) == "" {
-		return
+	if slug, ok := s.pickBoardAutocomplete("请输入要浏览精华区的版名", false); ok {
+		s.runBoardHighlights(slug, slug, 0)
 	}
-	slug := s.resolveBoardSlug(strings.TrimSpace(val))
-	s.runBoardHighlights(slug, slug, 0)
 }
 
 func (s *Session) runBoardHighlights(slug, boardName string, dirID int) {

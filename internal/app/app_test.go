@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/thezzisu/bdwmtimegate/internal/bbs"
+	"github.com/thezzisu/bdwmtimegate/internal/codec"
 	"github.com/thezzisu/bdwmtimegate/internal/config"
 	"github.com/thezzisu/bdwmtimegate/internal/sshgate"
 	"github.com/thezzisu/bdwmtimegate/internal/termio"
@@ -45,6 +46,23 @@ func TestFullTermEndToEndFlow(t *testing.T) {
 		case r.URL.Path == "/api/home":
 			_ = json.NewEncoder(w).Encode(bbs.HomeView{
 				TopTen: []bbs.HomeTopic{{TopicID: 500, Title: "未名湖第一场雪", BoardSlug: "Triangle", BoardName: "三角地"}},
+			})
+		case r.URL.Path == "/api/home/hot-topics":
+			_ = json.NewEncoder(w).Encode(bbs.HotTopicsView{
+				Topics: []bbs.HotTopic{{
+					HomeTopic: bbs.HomeTopic{TopicID: 500, Title: "未名湖第一场雪", BoardSlug: "Triangle", BoardName: "三角地"},
+					Author:    bbs.AuthorView{Kind: "member", UID: &uid, Nickname: "湖畔行人"},
+				}},
+			})
+		case r.URL.Path == "/api/boards":
+			_ = json.NewEncoder(w).Encode(bbs.BoardDirectory{
+				Groups: []bbs.BoardGroup{{
+					Name: "默认",
+					Boards: []bbs.BoardCard{
+						{BoardRef: bbs.BoardRef{ID: 8, Slug: "Triangle", Name: "三角地", EngName: "Triangle"}},
+						{BoardRef: bbs.BoardRef{ID: 9, Slug: "Travel", Name: "千里之行", EngName: "Travel"}},
+					},
+				}},
 			})
 		case r.URL.Path == "/api/my/favorites":
 			_ = json.NewEncoder(w).Encode([]bbs.BoardCard{{
@@ -165,7 +183,7 @@ func TestFullTermEndToEndFlow(t *testing.T) {
 		deadline := time.Now().Add(3 * time.Second)
 		for time.Now().Before(deadline) {
 			outMu.Lock()
-			s := outBuf.String()
+			s := codec.StripANSI(outBuf.String())
 			outMu.Unlock()
 			if strings.Contains(s, substr) {
 				return
@@ -178,39 +196,49 @@ func TestFullTermEndToEndFlow(t *testing.T) {
 		t.Fatalf("timed out waiting for %q; buffer tail len=%d", substr, len(got))
 	}
 
-	// 1. Pass login summary -> main menu.
+	// 1. Pass classic PKU gate welcome -> classic Top-10 intro -> main menu.
+	waitFor("欢迎光临")
 	waitFor("欢迎回到北大未名站")
+	send(" ")
+	waitFor("本日十大热门话题")
 	send(" ")
 	waitFor("★ 主选单 ★")
 
-	// 2. Open Favorites (F + Enter) -> enter Triangle (Enter) -> open topic (Enter).
-	send("F")
+	// 2. Test S live Space-autocomplete board selection (Tr + Space -> shows list, i + Space -> completes Triangle, Enter -> opens board).
+	send("S")
 	send("\r")
-	waitFor("[讨论区收藏]")
+	waitFor("[选择讨论区]")
+	send("Tr ")
+	waitFor("列表")
+	send("i ")
 	send("\r")
 	waitFor("[三角地 (Triangle)]")
 	send("\r")
 	waitFor("未名湖第一场雪")
 
-	// 3. Reply (R) -> accept default title (Enter) -> default quote mode (Enter) -> type body -> Ctrl-W -> S -> press any key.
+	// 3. Reply (R) -> accept default title (Enter) -> default quote mode (Enter) -> type body -> Ctrl-U select -> Ctrl-C copy -> Ctrl-V paste -> Ctrl-W -> S -> press any key.
 	send("R")
 	waitFor("回复 #1楼")
 	send("\r")
 	waitFor("引文模式")
 	send("\r")
-	waitFor("[编辑]")
+	waitFor("[按Ctrl-Q求救]")
 	send("赞美未名湖！")
+	// Test Ctrl-U block select backward, Ctrl-C copy, Ctrl-E end, Ctrl-V paste!
+	send("\x15") // Ctrl-U mark
+	send("\x1b[D\x1b[D\x1b[D")
+	send("\x03") // Ctrl-C copy
+	send("\x05") // Ctrl-E end
+	send("\x16") // Ctrl-V paste
 	send("\x17") // Ctrl-W
 	waitFor("(S)发表文章")
 	send("S\r")
 	waitFor("回复成功")
 	send(" ")
 
-	// 4. Exit topic -> exit board -> exit favorites -> Goodbye (G + Enter + Enter).
+	// 4. Exit topic -> exit board -> Goodbye (G + Enter + 3 + Enter).
 	send("q")
 	waitFor("[三角地 (Triangle)]")
-	send("q")
-	waitFor("[讨论区收藏]")
 	send("q")
 	waitFor("★ 主选单 ★")
 	send("G")
@@ -230,5 +258,72 @@ func TestFullTermEndToEndFlow(t *testing.T) {
 	defer mu.Unlock()
 	if len(createdReplies) != 1 || !strings.Contains(createdReplies[0].HTML, "赞美未名湖！") {
 		t.Fatalf("expected 1 submitted reply containing text, got %+v", createdReplies)
+	}
+}
+
+func TestEditorBufferBlockCopyCutPasteAndSearch(t *testing.T) {
+	ed := newEditorBuffer("hello world\nsecond line\nthird line")
+	// Select "hello" using Ctrl-U style mark + move right 5 times, copy, move to end of line 1, paste.
+	ed.toggleSelect()
+	ed.pos = 5
+	if !ed.copySelection() {
+		t.Fatal("expected copySelection to succeed")
+	}
+	ed.moveLineEnd()
+	ed.insertRunes([]rune(" "))
+	ed.paste()
+	if !strings.HasPrefix(ed.text(), "hello world hello\n") {
+		t.Fatalf("after copy+paste got %q", ed.text())
+	}
+
+	// Select "second " on line 2 and cut it.
+	ed.moveToLineCol(1, 0)
+	ed.toggleSelect()
+	ed.moveToLineCol(1, 7)
+	if !ed.cutSelection() {
+		t.Fatal("expected cutSelection to succeed")
+	}
+	if !strings.Contains(ed.text(), "\nline\nthird line") {
+		t.Fatalf("after cut got %q", ed.text())
+	}
+
+	// Search forward and backward.
+	ed.pos = 0
+	if !ed.findNext("third", false) {
+		t.Fatal("expected forward search to find 'third'")
+	}
+	r, c := ed.lineCol()
+	if r != 2 || c != 0 {
+		t.Fatalf("expected cursor at (2,0), got (%d,%d)", r, c)
+	}
+	if !ed.findNext("world", true) {
+		t.Fatal("expected backward search to find 'world'")
+	}
+
+	// Overwrite mode.
+	ed.insertMode = false
+	ed.pos = 0
+	ed.typeRune('H')
+	if !strings.HasPrefix(ed.text(), "Hello") {
+		t.Fatalf("overwrite mode failed: %q", ed.text())
+	}
+}
+
+func TestBoardAutocompleteHelpers(t *testing.T) {
+	boards := []bbs.BoardCard{
+		{BoardRef: bbs.BoardRef{Slug: "Triangle", Name: "三角地"}},
+		{BoardRef: bbs.BoardRef{Slug: "Travel", Name: "千里之行"}},
+		{BoardRef: bbs.BoardRef{Slug: "Linux", Name: "Linux"}},
+	}
+	m := filterBoardsForAutocomplete(boards, "tr")
+	if len(m) != 2 {
+		t.Fatalf("expected 2 matches for 'tr', got %d", len(m))
+	}
+	if lcp := commonSlugPrefix(m); lcp != "Tr" {
+		t.Fatalf("commonSlugPrefix = %q, want 'Tr'", lcp)
+	}
+	m2 := filterBoardsForAutocomplete(boards, "三角")
+	if len(m2) != 1 || m2[0].Slug != "Triangle" {
+		t.Fatalf("Chinese substring match failed: %+v", m2)
 	}
 }

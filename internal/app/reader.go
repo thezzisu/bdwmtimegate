@@ -556,12 +556,10 @@ func (s *Session) confirmDeletePost(post bbs.PostView) bool {
 }
 
 func (s *Session) promptReprintPost(postID int) {
-	rows, _ := s.term.Size()
-	target, ok, _ := s.term.ReadLine(rows-1, 0, "\x1b[1;33m转载到哪个版面 (输入版名): \x1b[m", "", 32, false)
-	if !ok || strings.TrimSpace(target) == "" {
+	slug, ok := s.pickBoardAutocomplete("转载到哪个讨论区", false)
+	if !ok {
 		return
 	}
-	slug := s.resolveBoardSlug(strings.TrimSpace(target))
 	if _, err := s.client.ReprintPost(s.ctx, postID, slug); err != nil {
 		_ = s.term.PressAnyKey("转载失败: " + err.Error())
 		return

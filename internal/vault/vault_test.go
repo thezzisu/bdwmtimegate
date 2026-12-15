@@ -101,6 +101,18 @@ func TestVaultEncryptedSQLiteAndPubkeys(t *testing.T) {
 	if _, err := v2.MatchAuthorizedKey("alice", sshPub); err != ErrNotFound {
 		t.Fatalf("expected ErrNotFound after delete, got %v", err)
 	}
+
+	// Test encrypted offline clipboard slots 0..7.
+	if err := v2.SetClipboard("alice", 3, "未名离线剪贴簿测试内容"); err != nil {
+		t.Fatalf("SetClipboard: %v", err)
+	}
+	gotClip, err := v2.GetClipboard("alice", 3)
+	if err != nil || gotClip != "未名离线剪贴簿测试内容" {
+		t.Fatalf("GetClipboard: got=%q err=%v", gotClip, err)
+	}
+	if _, err := v2.GetClipboard("alice", 4); err != ErrNotFound {
+		t.Fatalf("expected ErrNotFound for empty slot, got %v", err)
+	}
 }
 
 func containsBytes(haystack, needle []byte) bool {

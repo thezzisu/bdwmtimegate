@@ -17,11 +17,11 @@ A pure-Go nostalgic VT100/ANSI Term gateway for the new Peking University BDWM B
   - Subsequent `ssh -p 2222 <account>@127.0.0.1` connections authenticate by public key and reuse the vaulted 30-day BBS session cookie with zero password/OTP prompts.
   - Also supports `ssh -p 2222 <account>@127.0.0.1 list-keys | add-key | del-key <id>` and in-terminal key management under `I → K`.
 - **Classic 80×24 Term Interaction**:
-  - PKU West Gate `TOPMENU`, welcome/login summary, `H` live `GB18030 ↔ UTF-8` switching, and goodbye confirmation (`G`).
-  - `X` section/board directory, `F` favorite boards, `S` board jump, `H` top-ten hot topics.
-  - Board article list with `t` topic/single-post mode, `Ctrl-G` marked/attachments filter, `c` mark-read, unread `*` / pinned `[置底]` / marked `m` / attachment `@` indicators.
+  - Classic PKU Gate welcome art + live `本日十大热门话题` intro screen (`-skip-intro` to bypass; press `1`–`9`/`0` to jump directly into a Top-10 topic), PKU West Gate `TOPMENU`, `H` live `GB18030 ↔ UTF-8` switching, and goodbye confirmation (`G`).
+  - `X` section/board directory, `F` favorite boards, `S` live Space-autocomplete board selector (longest-common-prefix completion, inverted `===== 列表 =====` multi-column candidates, `#` Chinese name/description search), `H` top-ten hot topics.
+  - Board article list with `t` topic/single-post mode, `Ctrl-G` marked/attachments filter, `c` mark-read, `[`/`]` same-thread prev/next, `n` next unread, `.` full title preview, and unread `*` / pinned `[置底]` / marked `m` / attachment `@` indicators.
   - Two-layer article reader: long-article pager (`下面还有喔 %`, `/`, `n`, `:`) + end-of-article actions (`R` reply, `p` thread/only-author, `Space`/`↓`/`↑` continuous reading, `E` edit, `d` delete, `Ctrl-C` reprint, `+`/`-` reactions, `f` full text).
-  - Full-screen multi-line editor (`Ctrl-P` / `R` / `E`) with signature selection, `Esc f`/`Esc b`/`Esc r`/`Esc c` ANSI color editing/preview, and bidirectional ANSI ↔ sanitized BBS HTML conversion.
+  - Full-screen multi-line editor (`Ctrl-P` / `R` / `E`) matching legacy `EditJob`: signature selection, `Ctrl-U` block selection (reverse-video highlight), `Ctrl-C`/`Ctrl-D`/`Ctrl-V` copy/cut/paste, `Ctrl-O` insert/overwrite, `Ctrl-S`/`Ctrl-T` doc start/end, `Esc s`/`Esc S`/`Esc n`/`Esc g` search & goto-line, `Esc f`/`Esc b`/`Esc r`/`Esc c` ANSI color editing/preview, encrypted `Esc e`/`Esc i` offline clipboard slots (`0`–`7`) persisted in the Adiantum vault, and bidirectional ANSI ↔ sanitized BBS HTML conversion.
   - `0`/`x`/`D` board highlights (精华区), `P` personal corpus (个人文集), `/` global & board search, `M` notifications inbox, `T` friends/blacklist & user profile query (`Q`), `I` personal toolbox.
 
 ## Quick Start

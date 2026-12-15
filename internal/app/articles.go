@@ -302,6 +302,41 @@ func (s *Session) openBoard(slug string) {
 					s.runSearch(bp.Board.Slug)
 				case 'H':
 					s.runHotTopics()
+				case 'n':
+					// Jump to first unread item on the current page.
+					for idx := pos + 1; idx < len(bp.Items); idx++ {
+						if bp.Items[idx].Unread {
+							pos = idx
+							break
+						}
+					}
+				case '[':
+					// Jump to previous post in same thread on current page.
+					if len(bp.Items) > 0 {
+						tid := bp.Items[pos].TopicID
+						for idx := pos - 1; idx >= 0; idx-- {
+							if bp.Items[idx].TopicID == tid {
+								pos = idx
+								break
+							}
+						}
+					}
+				case ']':
+					// Jump to next post in same thread on current page.
+					if len(bp.Items) > 0 {
+						tid := bp.Items[pos].TopicID
+						for idx := pos + 1; idx < len(bp.Items); idx++ {
+							if bp.Items[idx].TopicID == tid {
+								pos = idx
+								break
+							}
+						}
+					}
+				case '.':
+					// Show complete unwrapped title on bottom line.
+					if len(bp.Items) > 0 {
+						_ = s.term.PressAnyKey("完整标题: " + bp.Items[pos].Title)
+					}
 				case 'h':
 					s.runTextPager("文章列表帮助", helpArticleList)
 				default:

@@ -323,6 +323,14 @@ CREATE TABLE authorized_keys (
 );
 
 CREATE INDEX idx_authorized_keys_user ON authorized_keys(ssh_user);
+
+CREATE TABLE IF NOT EXISTS clipboards (
+	ssh_user TEXT NOT NULL,
+	slot INTEGER NOT NULL CHECK(slot >= 0 AND slot <= 7),
+	content TEXT NOT NULL DEFAULT '',
+	updated_at TEXT NOT NULL,
+	PRIMARY KEY(ssh_user, slot)
+);
 PRAGMA user_version=1;
 `
 
@@ -357,6 +365,16 @@ func connect(path string, key []byte, create bool) (*Vault, error) {
 		}
 		if version != SchemaVersion {
 			return fail(fmt.Errorf("unsupported vault schema version %d (expected %d)", version, SchemaVersion))
+		}
+		// Ensure additive tables exist on vaults created before clipboards were added.
+		if _, err := db.Exec(`CREATE TABLE IF NOT EXISTS clipboards (
+			ssh_user TEXT NOT NULL,
+			slot INTEGER NOT NULL CHECK(slot >= 0 AND slot <= 7),
+			content TEXT NOT NULL DEFAULT '',
+			updated_at TEXT NOT NULL,
+			PRIMARY KEY(ssh_user, slot)
+		);`); err != nil {
+			return fail(err)
 		}
 	}
 	if err := os.Chmod(path, 0600); err != nil {
@@ -685,4 +703,36 @@ func (v *Vault) DeleteAuthorizedKey(sshUser string, id int64, fingerprint string
 	}
 	n, _ := res.RowsAffected()
 	return n > 0, nil
+}
+
+// SetClipboard saves encrypted offline clipboard text in slot 0..7 for sshUser.
+func (v *Vault) SetClipboard(sshUser string, slot int, content string) error {
+	if slot < 0 || slot > 7 {
+		return errors.New("clipboard slot must be 0..7")
+	}
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	_, err := v.db.Exec(`
+		INSERT INTO clipboards (ssh_user, slot, content, updated_at)
+		VALUES (?, ?, ?, ?)
+		ON CONFLICT(ssh_user, slot) DO UPDATE SET
+			content = excluded.content,
+			updated_at = excluded.updated_at`,
+		normalizeUser(sshUser), slot, content, time.Now().UTC().Format(time.RFC3339Nano))
+	return err
+}
+
+// GetClipboard loads offline clipboard text from slot 0..7 for sshUser.
+func (v *Vault) GetClipboard(sshUser string, slot int) (string, error) {
+	if slot < 0 || slot > 7 {
+		return "", errors.New("clipboard slot must be 0..7")
+	}
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	var content string
+	err := v.db.QueryRow(`SELECT content FROM clipboards WHERE ssh_user = ? AND slot = ?`, normalizeUser(sshUser), slot).Scan(&content)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", ErrNotFound
+	}
+	return content, err
 }

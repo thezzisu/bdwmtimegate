@@ -40,6 +40,7 @@ type Config struct {
 	UserAgent         string
 	ExtraCookie       string
 	ResolveAddr       string // optional host:port dial override while keeping strict TLS SNI/cert checks
+	SkipIntro         bool   // skip classic nostalgia gate welcome & Top-10 intro screens
 }
 
 // DefaultDataDir returns the XDG/user data directory for bdwmtimegate.

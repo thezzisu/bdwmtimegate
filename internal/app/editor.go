@@ -72,8 +72,6 @@ func (s *Session) composeReply(topicID int, topicTitle string, board bbs.ThreadB
 		anon, _ = s.term.AskYesNo("是否匿名回复", false)
 	}
 
-	// Note: new BBS automatically attaches structured quote for parentPostId;
-	// offer optional inline quote excerpt if user prefers classic Term inline quoting.
 	qMode, _, _ := s.term.ReadLine(10, 2, "\x1b[1;36m引文模式 (N 仅使用新站结构化引用 / S 附带精简引文) [N]: \x1b[m", "", 4, false)
 	initial := ""
 	if strings.EqualFold(strings.TrimSpace(qMode), "S") && len(parent.Excerpt) > 0 {
@@ -172,22 +170,298 @@ func (s *Session) pickSignature(row int) any {
 	return sigs[n-1].ID
 }
 
-// runFullScreenEditor provides a classic 80x24 Term multi-line editor supporting
-// cursor editing, Ctrl-K/Ctrl-Y, Esc f/b/r ANSI color insertion, Esc c color
-// preview, and Ctrl-W/Ctrl-X save confirmation.
-func (s *Session) runFullScreenEditor(title, initial string) (string, bool) {
-	initial = strings.ReplaceAll(initial, "\r\n", "\n")
-	rawLines := strings.Split(initial, "\n")
-	lines := make([][]rune, len(rawLines))
-	for i, l := range rawLines {
-		lines[i] = []rune(l)
-	}
-	if len(lines) == 0 {
-		lines = [][]rune{{}}
-	}
+// editorBuffer holds the full-screen Term editor's linear rune text, cursor,
+// block-selection mark, insert/overwrite mode, clipboard, and search state.
+type editorBuffer struct {
+	data       []rune
+	pos        int
+	insertMode bool
+	selecting  bool
+	mark       int
+	clipboard  []rune
+	searchKw   string
+	searchBack bool
+}
 
-	curRow := 0
-	curCol := 0
+func newEditorBuffer(initial string) *editorBuffer {
+	initial = strings.ReplaceAll(initial, "\r\n", "\n")
+	initial = strings.ReplaceAll(initial, "\r", "\n")
+	return &editorBuffer{
+		data:       []rune(initial),
+		pos:        0,
+		insertMode: true,
+	}
+}
+
+func (e *editorBuffer) text() string { return string(e.data) }
+
+func (e *editorBuffer) selectionRange() (int, int, bool) {
+	if !e.selecting || e.mark == e.pos {
+		return 0, 0, false
+	}
+	if e.mark < e.pos {
+		return e.mark, e.pos, true
+	}
+	return e.pos, e.mark, true
+}
+
+type lineSpan struct {
+	start int // inclusive rune index in data
+	end   int // exclusive rune index (excluding trailing '\n')
+}
+
+func (e *editorBuffer) lineSpans() []lineSpan {
+	var spans []lineSpan
+	start := 0
+	for i, r := range e.data {
+		if r == '\n' {
+			spans = append(spans, lineSpan{start: start, end: i})
+			start = i + 1
+		}
+	}
+	spans = append(spans, lineSpan{start: start, end: len(e.data)})
+	return spans
+}
+
+func (e *editorBuffer) lineCol() (row, col int) {
+	for i := 0; i < e.pos && i < len(e.data); i++ {
+		if e.data[i] == '\n' {
+			row++
+			col = 0
+		} else {
+			col++
+		}
+	}
+	return row, col
+}
+
+func (e *editorBuffer) moveToLineCol(targetRow, targetCol int) {
+	spans := e.lineSpans()
+	if targetRow < 0 {
+		targetRow = 0
+	}
+	if targetRow >= len(spans) {
+		targetRow = len(spans) - 1
+	}
+	sp := spans[targetRow]
+	length := sp.end - sp.start
+	if targetCol < 0 {
+		targetCol = 0
+	}
+	if targetCol > length {
+		targetCol = length
+	}
+	e.pos = sp.start + targetCol
+}
+
+func (e *editorBuffer) moveLineStart() {
+	r, _ := e.lineCol()
+	e.moveToLineCol(r, 0)
+}
+
+func (e *editorBuffer) moveLineEnd() {
+	r, _ := e.lineCol()
+	spans := e.lineSpans()
+	e.pos = spans[r].end
+}
+
+func (e *editorBuffer) insertRunes(rs []rune) {
+	if len(rs) == 0 {
+		return
+	}
+	out := make([]rune, 0, len(e.data)+len(rs))
+	out = append(out, e.data[:e.pos]...)
+	out = append(out, rs...)
+	out = append(out, e.data[e.pos:]...)
+	e.data = out
+	e.pos += len(rs)
+}
+
+func (e *editorBuffer) typeRune(r rune) {
+	if !e.insertMode && r != '\n' && e.pos < len(e.data) && e.data[e.pos] != '\n' {
+		e.data[e.pos] = r
+		e.pos++
+		return
+	}
+	e.insertRunes([]rune{r})
+}
+
+func (e *editorBuffer) deleteRange(lo, hi int) []rune {
+	if lo < 0 {
+		lo = 0
+	}
+	if hi > len(e.data) {
+		hi = len(e.data)
+	}
+	if lo >= hi {
+		return nil
+	}
+	removed := append([]rune(nil), e.data[lo:hi]...)
+	e.data = append(e.data[:lo], e.data[hi:]...)
+	e.pos = lo
+	return removed
+}
+
+func (e *editorBuffer) backspace() {
+	if lo, hi, ok := e.selectionRange(); ok {
+		e.deleteRange(lo, hi)
+		e.selecting = false
+		return
+	}
+	if e.pos > 0 {
+		e.deleteRange(e.pos-1, e.pos)
+	}
+}
+
+func (e *editorBuffer) deleteChar() {
+	if lo, hi, ok := e.selectionRange(); ok {
+		e.deleteRange(lo, hi)
+		e.selecting = false
+		return
+	}
+	if e.pos < len(e.data) {
+		e.deleteRange(e.pos, e.pos+1)
+	}
+}
+
+func (e *editorBuffer) killToEOL() {
+	r, _ := e.lineCol()
+	sp := e.lineSpans()[r]
+	if e.pos < sp.end {
+		e.deleteRange(e.pos, sp.end)
+	}
+}
+
+func (e *editorBuffer) killLine() {
+	r, _ := e.lineCol()
+	spans := e.lineSpans()
+	sp := spans[r]
+	end := sp.end
+	if end < len(e.data) && e.data[end] == '\n' {
+		end++
+	} else if sp.start > 0 && r == len(spans)-1 {
+		// Last line without trailing newline: remove preceding newline if line is empty.
+		if sp.start == sp.end {
+			e.deleteRange(sp.start-1, sp.end)
+			return
+		}
+	}
+	e.deleteRange(sp.start, end)
+	e.selecting = false
+}
+
+func (e *editorBuffer) toggleSelect() {
+	if e.selecting {
+		e.selecting = false
+	} else {
+		e.selecting = true
+		e.mark = e.pos
+	}
+}
+
+func (e *editorBuffer) copySelection() bool {
+	lo, hi, ok := e.selectionRange()
+	if !ok {
+		e.selecting = false
+		return false
+	}
+	e.clipboard = append([]rune(nil), e.data[lo:hi]...)
+	e.selecting = false
+	return true
+}
+
+func (e *editorBuffer) cutSelection() bool {
+	lo, hi, ok := e.selectionRange()
+	if !ok {
+		e.selecting = false
+		return false
+	}
+	e.clipboard = e.deleteRange(lo, hi)
+	e.selecting = false
+	return true
+}
+
+func (e *editorBuffer) paste() {
+	if len(e.clipboard) == 0 {
+		return
+	}
+	e.selecting = false
+	e.insertRunes(e.clipboard)
+}
+
+func (e *editorBuffer) findNext(kw string, backward bool) bool {
+	if kw != "" {
+		e.searchKw = kw
+		e.searchBack = backward
+	}
+	if e.searchKw == "" {
+		return false
+	}
+	needle := []rune(e.searchKw)
+	n := len(needle)
+	if n == 0 || n > len(e.data) {
+		return false
+	}
+	matchAt := func(idx int) bool {
+		for j := 0; j < n; j++ {
+			if e.data[idx+j] != needle[j] {
+				return false
+			}
+		}
+		return true
+	}
+	if e.searchBack {
+		start := e.pos - 1
+		if start > len(e.data)-n {
+			start = len(e.data) - n
+		}
+		for i := start; i >= 0; i-- {
+			if matchAt(i) {
+				e.pos = i
+				return true
+			}
+		}
+		return false
+	}
+	for i := e.pos + 1; i <= len(e.data)-n; i++ {
+		if matchAt(i) {
+			e.pos = i
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Session) saveOfflineClip(slot int, content string) {
+	if slot < 0 || slot > 7 {
+		return
+	}
+	s.memClips[slot] = content
+	if s.vault != nil && s.sshUser != "" {
+		_ = s.vault.SetClipboard(s.sshUser, slot, content)
+	}
+}
+
+func (s *Session) loadOfflineClip(slot int) string {
+	if slot < 0 || slot > 7 {
+		return ""
+	}
+	if s.vault != nil && s.sshUser != "" {
+		if v, err := s.vault.GetClipboard(s.sshUser, slot); err == nil {
+			s.memClips[slot] = v
+			return v
+		}
+	}
+	return s.memClips[slot]
+}
+
+// runFullScreenEditor provides an authentic 80x24 Term full-screen editor
+// matching legacy EditJob: block selection (Ctrl-U), copy/cut/paste
+// (Ctrl-C/Ctrl-D/Ctrl-V), insert/overwrite (Ctrl-O), doc start/end (Ctrl-S/T),
+// search & goto line (Esc s/S/n/g), ANSI color insertion & preview (Esc f/b/r/c),
+// and encrypted 0-7 offline clipboard slots (Esc e/i).
+func (s *Session) runFullScreenEditor(title, initial string) (string, bool) {
+	ed := newEditorBuffer(initial)
 	topRow := 0
 
 	render := func() error {
@@ -196,32 +470,41 @@ func (s *Session) runFullScreenEditor(title, initial string) (string, bool) {
 		if editRows < 4 {
 			editRows = 4
 		}
+		spans := ed.lineSpans()
+		curRow, curCol := ed.lineCol()
 		if curRow < topRow {
 			topRow = curRow
 		}
 		if curRow >= topRow+editRows {
 			topRow = curRow - editRows + 1
 		}
+		selLo, selHi, hasSel := ed.selectionRange()
 
 		s.term.Clear()
 		for i := 0; i < editRows; i++ {
 			li := topRow + i
 			s.term.Move(i, 0)
-			if li < len(lines) {
-				// Display literal ESC (0x1b) as bright green '*' like legacy EditJob.
-				s.term.WriteRaw(renderEditorLine(lines[li], cols))
+			if li < len(spans) {
+				sp := spans[li]
+				s.term.WriteRaw(renderEditorSpan(ed.data, sp.start, sp.end, selLo, selHi, hasSel, cols))
 			} else {
 				s.term.WriteRaw("\x1b[0;34m~\x1b[m")
 			}
 			s.term.ClearEOL()
 		}
 
-		tail := fmt.Sprintf("\x1b[1;33;44m[编辑] \x1b[32m^Q\x1b[33m帮助 \x1b[32m^W\x1b[33m发表 \x1b[32mEsc f/b/r/c\x1b[33m彩色 [%d,%d] %s",
-			curRow+1, curCol+1, time.Now().Format("15:04"))
+		modeText := "插入"
+		if ed.selecting {
+			modeText = "选择"
+		} else if !ed.insertMode {
+			modeText = "改写"
+		}
+		tail := fmt.Sprintf("\x1b[1;33;44m[按\x1b[32mCtrl-Q\x1b[33m求救] [\x1b[32m%s\x1b[33m][\x1b[32m%3d,%3d\x1b[33m] ^W发表 ^U选区 Esc f/b/r/c/s/g/e/i %s",
+			modeText, curRow+1, curCol+1, time.Now().Format("15:04"))
 		s.term.DrawTailline(tail)
 
-		// Compute display column of cursor on curRow.
-		dispCol := editorDisplayWidth(lines[curRow][:curCol])
+		sp := spans[curRow]
+		dispCol := editorDisplayWidth(ed.data[sp.start : sp.start+curCol])
 		if dispCol >= cols {
 			dispCol = cols - 1
 		}
@@ -240,86 +523,49 @@ func (s *Session) runFullScreenEditor(title, initial string) (string, bool) {
 
 		switch k.Type {
 		case termio.KeyUp:
-			if curRow > 0 {
-				curRow--
-				if curCol > len(lines[curRow]) {
-					curCol = len(lines[curRow])
-				}
+			r, c := ed.lineCol()
+			if r > 0 {
+				ed.moveToLineCol(r-1, c)
 			}
 		case termio.KeyDown:
-			if curRow < len(lines)-1 {
-				curRow++
-				if curCol > len(lines[curRow]) {
-					curCol = len(lines[curRow])
-				}
+			r, c := ed.lineCol()
+			spans := ed.lineSpans()
+			if r < len(spans)-1 {
+				ed.moveToLineCol(r+1, c)
 			}
 		case termio.KeyLeft:
-			if curCol > 0 {
-				curCol--
-			} else if curRow > 0 {
-				curRow--
-				curCol = len(lines[curRow])
+			if ed.pos > 0 {
+				ed.pos--
 			}
 		case termio.KeyRight:
-			if curCol < len(lines[curRow]) {
-				curCol++
-			} else if curRow < len(lines)-1 {
-				curRow++
-				curCol = 0
+			if ed.pos < len(ed.data) {
+				ed.pos++
 			}
 		case termio.KeyHome:
-			curCol = 0
+			ed.moveLineStart()
 		case termio.KeyEnd:
-			curCol = len(lines[curRow])
+			ed.moveLineEnd()
 		case termio.KeyPgUp:
-			curRow -= 15
-			if curRow < 0 {
-				curRow = 0
-			}
-			if curCol > len(lines[curRow]) {
-				curCol = len(lines[curRow])
-			}
+			r, c := ed.lineCol()
+			ed.moveToLineCol(r-15, c)
 		case termio.KeyPgDn:
-			curRow += 15
-			if curRow >= len(lines) {
-				curRow = len(lines) - 1
-			}
-			if curCol > len(lines[curRow]) {
-				curCol = len(lines[curRow])
-			}
+			r, c := ed.lineCol()
+			ed.moveToLineCol(r+15, c)
 		case termio.KeyEnter:
-			before := append([]rune(nil), lines[curRow][:curCol]...)
-			after := append([]rune(nil), lines[curRow][curCol:]...)
-			lines[curRow] = before
-			lines = append(lines[:curRow+1], append([][]rune{after}, lines[curRow+1:]...)...)
-			curRow++
-			curCol = 0
+			if !ed.selecting {
+				ed.typeRune('\n')
+			}
 		case termio.KeyBackspace:
-			if curCol > 0 {
-				lines[curRow] = append(lines[curRow][:curCol-1], lines[curRow][curCol:]...)
-				curCol--
-			} else if curRow > 0 {
-				prevLen := len(lines[curRow-1])
-				lines[curRow-1] = append(lines[curRow-1], lines[curRow]...)
-				lines = append(lines[:curRow], lines[curRow+1:]...)
-				curRow--
-				curCol = prevLen
-			}
+			ed.backspace()
 		case termio.KeyDelete:
-			if curCol < len(lines[curRow]) {
-				lines[curRow] = append(lines[curRow][:curCol], lines[curRow][curCol+1:]...)
-			} else if curRow < len(lines)-1 {
-				lines[curRow] = append(lines[curRow], lines[curRow+1]...)
-				lines = append(lines[:curRow+1], lines[curRow+2:]...)
-			}
+			ed.deleteChar()
 		case termio.KeyTab:
-			spaces := []rune("    ")
-			lines[curRow] = insertRunes(lines[curRow], curCol, spaces)
-			curCol += len(spaces)
+			if !ed.selecting {
+				ed.insertRunes([]rune("    "))
+			}
 		case termio.KeyEsc:
-			// Two-key Esc commands (Esc f, Esc b, Esc r, Esc c).
 			rows, _ := s.term.Size()
-			s.term.DrawTailline("\x1b[1;44;33m[ESC] f 前景色 │ b 背景色 │ r 还原颜色 │ c 预览彩色 │ 其他键取消")
+			s.term.DrawTailline("\x1b[1;44;33m[ESC] f前景 b背景 r还原 c预览 │ s/S查找 n继续 g跳行 │ e存/i读剪贴簿(0-7)")
 			_ = s.term.Flush()
 			k2, err := s.term.ReadKey()
 			if err != nil {
@@ -328,51 +574,119 @@ func (s *Session) runFullScreenEditor(title, initial string) (string, bool) {
 			if k2.Type == termio.KeyRune {
 				switch k2.Rune {
 				case 'f', 'F':
-					cVal, ok, _ := s.term.ReadLine(rows-1, 0, "\x1b[1;33m前景色 (0黑 1红 2绿 3黄 4蓝 5紫 6青 7白; 加+为高亮, 如 1+): \x1b[m", "", 6, false)
-					if ok {
-						if seq := buildColorSeq(cVal, true); seq != "" {
-							rs := []rune(seq)
-							lines[curRow] = insertRunes(lines[curRow], curCol, rs)
-							curCol += len(rs)
+					if !ed.selecting {
+						cVal, ok, _ := s.term.ReadLine(rows-1, 0, "\x1b[1;33m前景颜色? 0黑 1红 2绿 3黄 4蓝 5紫 6青 7白 (加+高亮,如1+): \x1b[m", "", 6, false)
+						if ok {
+							if seq := buildColorSeq(cVal, true); seq != "" {
+								ed.insertRunes([]rune(seq))
+							}
 						}
 					}
 				case 'b', 'B':
-					cVal, ok, _ := s.term.ReadLine(rows-1, 0, "\x1b[1;33m背景色 (0黑 1红 2绿 3黄 4蓝 5紫 6青 7白): \x1b[m", "", 4, false)
-					if ok {
-						if seq := buildColorSeq(cVal, false); seq != "" {
-							rs := []rune(seq)
-							lines[curRow] = insertRunes(lines[curRow], curCol, rs)
-							curCol += len(rs)
+					if !ed.selecting {
+						cVal, ok, _ := s.term.ReadLine(rows-1, 0, "\x1b[1;33m背景颜色? 0黑 1红 2绿 3黄 4蓝 5紫 6青 7白: \x1b[m", "", 4, false)
+						if ok {
+							if seq := buildColorSeq(cVal, false); seq != "" {
+								ed.insertRunes([]rune(seq))
+							}
 						}
 					}
 				case 'r', 'R':
-					rs := []rune("\x1b[m")
-					lines[curRow] = insertRunes(lines[curRow], curCol, rs)
-					curCol += len(rs)
+					if !ed.selecting {
+						ed.insertRunes([]rune("\x1b[0m"))
+					}
 				case 'c', 'C':
-					s.runTextPager("彩色预览: "+title, joinEditorLines(lines))
+					s.runTextPager("彩色预览: "+title, ed.text())
+				case 's', 'S':
+					back := k2.Rune == 'S'
+					dirLabel := "向后"
+					if back {
+						dirLabel = "向前"
+					}
+					kw, ok, _ := s.term.ReadLine(rows-1, 0, "\x1b[1;33m"+dirLabel+"搜寻字串: \x1b[m", ed.searchKw, 36, false)
+					if ok && kw != "" {
+						if !ed.findNext(kw, back) {
+							_ = s.term.PressAnyKey("未找到: " + kw)
+						}
+					}
+				case 'n', 'N':
+					if !ed.findNext("", ed.searchBack) {
+						_ = s.term.PressAnyKey("没有更多匹配项")
+					}
+				case 'g', 'G':
+					numStr, ok, _ := s.term.ReadLine(rows-1, 0, "\x1b[1;33m请问要跳到第几行: \x1b[m", "", 8, false)
+					if ok {
+						if n, err := strconv.Atoi(strings.TrimSpace(numStr)); err == nil && n >= 1 {
+							ed.moveToLineCol(n-1, 0)
+						}
+					}
+				case 'e', 'E':
+					lo, hi, hasSel := ed.selectionRange()
+					scope := "整篇文章"
+					payload := ed.text()
+					if hasSel {
+						scope = "选定区块"
+						payload = string(ed.data[lo:hi])
+					}
+					slotStr, ok, _ := s.term.ReadLine(rows-1, 0, "\x1b[1;33m保存"+scope+"至离线剪贴簿第几页? (0-7): \x1b[m", "", 4, false)
+					if ok && len(strings.TrimSpace(slotStr)) == 1 {
+						ch := strings.TrimSpace(slotStr)[0]
+						if ch >= '0' && ch <= '7' {
+							s.saveOfflineClip(int(ch-'0'), payload)
+							ed.selecting = false
+							_ = s.term.PressAnyKey(fmt.Sprintf("已保存%s至离线剪贴簿 #%c", scope, ch))
+						}
+					}
+				case 'i', 'I':
+					if !ed.selecting {
+						slotStr, ok, _ := s.term.ReadLine(rows-1, 0, "\x1b[1;33m粘贴离线剪贴簿第几页? (0-7): \x1b[m", "", 4, false)
+						if ok && len(strings.TrimSpace(slotStr)) == 1 {
+							ch := strings.TrimSpace(slotStr)[0]
+							if ch >= '0' && ch <= '7' {
+								clip := s.loadOfflineClip(int(ch - '0'))
+								if clip == "" {
+									_ = s.term.PressAnyKey(fmt.Sprintf("离线剪贴簿 #%c 为空", ch))
+								} else {
+									ed.insertRunes([]rune(clip))
+								}
+							}
+						}
+					}
 				}
 			}
 		case termio.KeyCtrl:
 			switch k.Rune {
 			case 'A':
-				curCol = 0
+				ed.moveLineStart()
 			case 'E':
-				curCol = len(lines[curRow])
-			case 'K':
-				lines[curRow] = lines[curRow][:curCol]
-			case 'Y':
-				if len(lines) == 1 {
-					lines[0] = nil
-					curCol = 0
+				ed.moveLineEnd()
+			case 'S':
+				ed.pos = 0
+			case 'T':
+				ed.pos = len(ed.data)
+			case 'O':
+				ed.insertMode = !ed.insertMode
+			case 'U':
+				ed.toggleSelect()
+			case 'C':
+				if ed.selecting {
+					ed.copySelection()
+				}
+			case 'D':
+				if ed.selecting {
+					ed.cutSelection()
 				} else {
-					lines = append(lines[:curRow], lines[curRow+1:]...)
-					if curRow >= len(lines) {
-						curRow = len(lines) - 1
-					}
-					if curCol > len(lines[curRow]) {
-						curCol = len(lines[curRow])
-					}
+					ed.deleteChar()
+				}
+			case 'V':
+				ed.paste()
+			case 'K':
+				if !ed.selecting {
+					ed.killToEOL()
+				}
+			case 'Y':
+				if !ed.selecting {
+					ed.killLine()
 				}
 			case 'Q':
 				s.runTextPager("全屏编辑器帮助", helpEditor)
@@ -385,7 +699,7 @@ func (s *Session) runFullScreenEditor(title, initial string) (string, bool) {
 				v := strings.ToUpper(strings.TrimSpace(ans))
 				switch v {
 				case "", "S":
-					content := joinEditorLines(lines)
+					content := ed.text()
 					if strings.TrimSpace(codec.StripANSI(content)) == "" {
 						_ = s.term.PressAnyKey("正文不能为空，请继续编辑")
 						continue
@@ -396,37 +710,37 @@ func (s *Session) runFullScreenEditor(title, initial string) (string, bool) {
 				}
 			}
 		case termio.KeyRune:
-			lines[curRow] = insertRunes(lines[curRow], curCol, []rune{k.Rune})
-			curCol++
+			if !ed.selecting {
+				ed.typeRune(k.Rune)
+			}
 		}
 	}
 }
 
-func insertRunes(dst []rune, idx int, add []rune) []rune {
-	out := make([]rune, 0, len(dst)+len(add))
-	out = append(out, dst[:idx]...)
-	out = append(out, add...)
-	out = append(out, dst[idx:]...)
-	return out
-}
-
-func joinEditorLines(lines [][]rune) string {
-	parts := make([]string, len(lines))
-	for i, l := range lines {
-		parts[i] = string(l)
-	}
-	return strings.Join(parts, "\n")
-}
-
-func renderEditorLine(line []rune, maxCols int) string {
+func renderEditorSpan(data []rune, start, end, selLo, selHi int, hasSel bool, maxCols int) string {
 	var b strings.Builder
 	w := 0
-	for _, r := range line {
+	inRev := false
+	for idx := start; idx < end; idx++ {
+		r := data[idx]
+		wantRev := hasSel && idx >= selLo && idx < selHi
+		if wantRev != inRev {
+			if wantRev {
+				b.WriteString("\x1b[7m")
+			} else {
+				b.WriteString("\x1b[m")
+			}
+			inRev = wantRev
+		}
 		if r == 0x1b {
 			if w+1 > maxCols {
 				break
 			}
-			b.WriteString("\x1b[1;32m*\x1b[m")
+			if inRev {
+				b.WriteString("\x1b[7;1;32m*\x1b[m\x1b[7m")
+			} else {
+				b.WriteString("\x1b[1;32m*\x1b[m")
+			}
 			w++
 			continue
 		}
@@ -436,6 +750,9 @@ func renderEditorLine(line []rune, maxCols int) string {
 		}
 		b.WriteRune(r)
 		w += rw
+	}
+	if inRev {
+		b.WriteString("\x1b[m")
 	}
 	return b.String()
 }
