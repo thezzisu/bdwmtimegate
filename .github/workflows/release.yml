@@ -1,0 +1,110 @@
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Existing tag to release (e.g. v1.0.0)'
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ inputs.tag || github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      actions: read
+      contents: write
+    env:
+      GH_REPO: ${{ github.repository }}
+      RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.tag || github.ref_name }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Require successful CI for this commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          target_sha="$(git rev-parse HEAD)"
+          ci_conclusion=$(gh run list --workflow ci.yml --branch main \
+            --commit "$target_sha" --limit 1 --json conclusion --jq '.[0].conclusion')
+          if [[ "$ci_conclusion" != success ]]; then
+            echo "CI must pass on main for commit $target_sha before releasing." >&2
+            exit 1
+          fi
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - name: Generate THIRD_PARTY_NOTICES
+        run: |
+          go mod download
+          {
+            printf 'THIRD-PARTY SOFTWARE NOTICES AND INFORMATION\n'
+            printf '============================================\n\n'
+            printf 'This distribution embeds third-party Go modules and WebAssembly components\n'
+            printf 'subject to the following copyright notices, licenses, and disclaimers.\n'
+
+            for target in "linux amd64" "linux arm64" "darwin amd64" "darwin arm64" "windows amd64" "windows arm64"; do
+              GOOS=${target% *} GOARCH=${target#* } go list -deps \
+                -f '{{if and .Module (not .Module.Main)}}{{.Module.Path}}@{{.Module.Version}} {{.Module.Dir}}{{end}}' ./cmd/bdwmtimegate
+            done | sort -u | while read -r mod dir; do
+              [[ -n "$mod" && -d "$dir" ]] || continue
+              printf '\n================================================================================\n\n'
+              printf '%s\n' "$mod"
+              found=0
+              for f in "$dir"/*; do
+                base=$(basename "$f")
+                case "${base,,}" in
+                  license*|copying*|notice*|patents*)
+                    [[ -f "$f" ]] || continue
+                    found=1
+                    printf '\n--- %s ---\n\n' "$base"
+                    cat "$f"
+                    printf '\n'
+                    ;;
+                esac
+              done
+              if [[ "$found" -eq 0 ]]; then
+                echo "Missing license file for $mod in $dir" >&2
+                exit 1
+              fi
+            done
+          } > THIRD_PARTY_NOTICES
+          test -s THIRD_PARTY_NOTICES
+      - name: Build archives
+        uses: goreleaser/goreleaser-action@v7
+        with:
+          version: v2.18.3
+          args: release --clean --skip=publish
+      - name: Verify and publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          test "$(dist/bdwmtimegate_linux_amd64_v1/bdwmtimegate --version)" = "bdwmtimegate $RELEASE_TAG"
+          (cd dist && sha256sum --check checksums.txt)
+          for archive in dist/*.tar.gz; do
+            entries=$(tar -tzf "$archive" | sort | tr '\n' ' ')
+            test "$entries" = "LICENSE THIRD_PARTY_NOTICES bdwmtimegate "
+          done
+          for archive in dist/*.zip; do
+            entries=$(unzip -Z1 "$archive" | sort | tr '\n' ' ')
+            test "$entries" = "LICENSE THIRD_PARTY_NOTICES bdwmtimegate.exe "
+          done
+          flags=(--latest)
+          if [[ "$RELEASE_TAG" == v0.* || "$RELEASE_TAG" == *-* ]]; then
+            flags=(--prerelease --latest=false)
+          fi
+          gh release create "$RELEASE_TAG" --verify-tag --title "$RELEASE_TAG" \
+            --generate-notes "${flags[@]}" dist/*.tar.gz dist/*.zip dist/checksums.txt

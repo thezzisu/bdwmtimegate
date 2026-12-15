@@ -440,6 +440,46 @@ func (v *Vault) GetAccount(sshUser string) (*Account, error) {
 	return &a, nil
 }
 
+// ListAccounts returns all stored accounts ordered by most recently updated first.
+func (v *Vault) ListAccounts() ([]Account, error) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	rows, err := v.db.Query(`
+		SELECT ssh_user, contact, uid, nickname, encoding,
+		       session_cookie_name, session_token, session_expires_at,
+		       stored_password, created_at, updated_at
+		FROM accounts ORDER BY updated_at DESC`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Account
+	for rows.Next() {
+		var a Account
+		var exp, created, updated string
+		if err := rows.Scan(
+			&a.SSHUser, &a.Contact, &a.UID, &a.Nickname, &a.Encoding,
+			&a.SessionCookieName, &a.SessionToken, &exp,
+			&a.StoredPassword, &created, &updated,
+		); err != nil {
+			return nil, err
+		}
+		if exp != "" {
+			if t, err := time.Parse(time.RFC3339Nano, exp); err == nil {
+				a.SessionExpiresAt = &t
+			}
+		}
+		if t, err := time.Parse(time.RFC3339Nano, created); err == nil {
+			a.CreatedAt = t
+		}
+		if t, err := time.Parse(time.RFC3339Nano, updated); err == nil {
+			a.UpdatedAt = t
+		}
+		out = append(out, a)
+	}
+	return out, rows.Err()
+}
+
 // UpsertAccount creates or updates an account record.
 func (v *Vault) UpsertAccount(a Account) error {
 	v.mu.Lock()

@@ -126,7 +126,7 @@ func (s *Session) confirmGoodbye() bool {
 	s.term.Write("\x1b[1;33m您真的要离开北大未名站吗？\x1b[m\n\n")
 	s.term.Write("        \x1b[1;36m(1)\x1b[m 退出并注销 BBS 网页会话（下次需重新登录）\n")
 	s.term.Write("        \x1b[1;36m(2)\x1b[m 按错了啦，我还要玩\n")
-	s.term.Write("        \x1b[1;36m(3)\x1b[m 暂时离开（保留加密 Vault 中的会话，SSH 公钥可免密重连）[默认]\n")
+	s.term.Write("        \x1b[1;36m(3)\x1b[m 暂时离开（保留加密 Vault 中的会话，直连/SSH 公钥可免密重连）[默认]\n")
 	s.drawStatusTail()
 	_ = s.term.Flush()
 

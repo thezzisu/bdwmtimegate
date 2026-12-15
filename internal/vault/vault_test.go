@@ -113,6 +113,18 @@ func TestVaultEncryptedSQLiteAndPubkeys(t *testing.T) {
 	if _, err := v2.GetClipboard("alice", 4); err != ErrNotFound {
 		t.Fatalf("expected ErrNotFound for empty slot, got %v", err)
 	}
+
+	// Test ListAccounts returns most recently updated accounts first.
+	if err := v2.SaveSession("bob", "bob@pku.edu.cn", 99, "Bob", "__Host-bbs_session", "tok_bob_999", &exp, "utf-8"); err != nil {
+		t.Fatalf("SaveSession bob: %v", err)
+	}
+	accts, err := v2.ListAccounts()
+	if err != nil || len(accts) != 2 {
+		t.Fatalf("ListAccounts: len=%d err=%v", len(accts), err)
+	}
+	if accts[0].SSHUser != "bob" || accts[1].SSHUser != "alice" {
+		t.Fatalf("ListAccounts ordering unexpected: %+v", accts)
+	}
 }
 
 func containsBytes(haystack, needle []byte) bool {

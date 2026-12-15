@@ -29,18 +29,18 @@ type AuthNext struct {
 }
 
 type Viewer struct {
-	CSRF        string `json:"csrf"`
-	Stage       string `json:"stage"` // "bbs", "terms", "phone", "identity", "account", "locked"
-	UID         *int   `json:"uid"`
-	Nickname    string `json:"nickname"`
-	Gender      string `json:"gender"`
-	Level       int    `json:"level"`
-	PostCount   int    `json:"postCount"`
-	Unread      int    `json:"unread"`
-	HasCorpus   bool   `json:"hasCorpus"`
-	OTP         bool   `json:"otp"`
-	Onboarded   bool   `json:"onboarded"`
-	Shared      bool   `json:"shared"`
+	CSRF      string `json:"csrf"`
+	Stage     string `json:"stage"` // "bbs", "terms", "phone", "identity", "account", "locked"
+	UID       *int   `json:"uid"`
+	Nickname  string `json:"nickname"`
+	Gender    string `json:"gender"`
+	Level     int    `json:"level"`
+	PostCount int    `json:"postCount"`
+	Unread    int    `json:"unread"`
+	HasCorpus bool   `json:"hasCorpus"`
+	OTP       bool   `json:"otp"`
+	Onboarded bool   `json:"onboarded"`
+	Shared    bool   `json:"shared"`
 }
 
 type Paging struct {
@@ -155,7 +155,7 @@ type BoardListItem struct {
 }
 
 type BoardPage struct {
-	Board  BoardHead       `json:"board"`
+	Board  BoardHead `json:"board"`
 	Access struct {
 		Post      bool `json:"post"`
 		Anonymous bool `json:"anonymous"`
@@ -279,12 +279,12 @@ type SinglePostView struct {
 }
 
 type EditablePost struct {
-	PostID    int              `json:"postId"`
-	TopicID   int              `json:"topicId"`
-	IsTopic   bool             `json:"isTopic"`
-	Title     string           `json:"title"`
-	HTML      string           `json:"html"`
-	EditStamp string           `json:"editStamp"`
+	PostID      int              `json:"postId"`
+	TopicID     int              `json:"topicId"`
+	IsTopic     bool             `json:"isTopic"`
+	Title       string           `json:"title"`
+	HTML        string           `json:"html"`
+	EditStamp   string           `json:"editStamp"`
 	Attachments []PostAttachment `json:"attachments"`
 }
 
@@ -401,12 +401,12 @@ type CorpusView struct {
 }
 
 type HighlightDocumentView struct {
-	ID         int              `json:"id"`
-	Title      string           `json:"title"`
-	HTML       string           `json:"html"`
-	Truncated  bool             `json:"truncated"`
-	LinkTarget string           `json:"linkTarget"`
-	Board      *BoardRef        `json:"board"`
+	ID         int       `json:"id"`
+	Title      string    `json:"title"`
+	HTML       string    `json:"html"`
+	Truncated  bool      `json:"truncated"`
+	LinkTarget string    `json:"linkTarget"`
+	Board      *BoardRef `json:"board"`
 	Corpus     *struct {
 		UID      int    `json:"uid"`
 		Nickname string `json:"nickname"`
@@ -534,15 +534,15 @@ type FriendList struct {
 }
 
 type PublicProfile struct {
-	UID      int    `json:"uid"`
-	Nickname string `json:"nickname"`
-	Status   string `json:"status"`
-	Self     bool   `json:"self"`
-	Gender   string `json:"gender"`
+	UID       int    `json:"uid"`
+	Nickname  string `json:"nickname"`
+	Status    string `json:"status"`
+	Self      bool   `json:"self"`
+	Gender    string `json:"gender"`
 	Horoscope string `json:"horoscope"`
-	Level    int    `json:"level"`
-	Score    int    `json:"score"`
-	Activity struct {
+	Level     int    `json:"level"`
+	Score     int    `json:"score"`
+	Activity  struct {
 		Visits       int     `json:"visits"`
 		LastLoginAt  *string `json:"lastLoginAt"`
 		LastLogoutAt *string `json:"lastLogoutAt"`

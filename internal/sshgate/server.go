@@ -20,14 +20,14 @@ import (
 // AuthContext carries pre-authenticated state from the SSH handshake into the
 // interactive Term session.
 type AuthContext struct {
-	SSHUser       string
-	Contact       string
-	AuthMethod    string // "password", "publickey", "telnet"
-	Client        *bbs.Client
-	Viewer        *bbs.Viewer
-	PendingOTP    bool
-	VaultedPass   string
-	PreferredEnc  string
+	SSHUser        string
+	Contact        string
+	AuthMethod     string // "password", "publickey", "telnet"
+	Client         *bbs.Client
+	Viewer         *bbs.Viewer
+	PendingOTP     bool
+	VaultedPass    string
+	PreferredEnc   string
 	KeyFingerprint string
 }
 

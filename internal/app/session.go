@@ -16,16 +16,16 @@ import (
 
 // Session owns one connected user's interactive Term state.
 type Session struct {
-	ctx          context.Context
-	cfg          config.Config
-	vault        *vault.Vault
-	term         *termio.Terminal
-	client       *bbs.Client
-	viewer       *bbs.Viewer
-	sshUser      string
-	contact      string
-	authMethod   string
-	loginTime    time.Time
+	ctx             context.Context
+	cfg             config.Config
+	vault           *vault.Vault
+	term            *termio.Terminal
+	client          *bbs.Client
+	viewer          *bbs.Viewer
+	sshUser         string
+	contact         string
+	authMethod      string
+	loginTime       time.Time
 	currentBoard    string
 	allBoards       []bbs.BoardCard
 	allBoardsLoaded bool
@@ -78,7 +78,7 @@ func (s *Session) ensureAuthenticated(auth sshgate.AuthContext) error {
 		return s.checkStage()
 	}
 
-	// Case 3: Telnet or SSH pubkey whose vaulted session expired without a stored password.
+	// Case 3: Direct TTY, Telnet, or SSH pubkey whose vaulted session expired without a stored password.
 	var err error
 	if s.client == nil {
 		s.client, err = bbs.NewClient(s.cfg.BaseURL, s.cfg.UserAgent, s.cfg.ExtraCookie, s.cfg.ResolveAddr)
@@ -86,6 +86,16 @@ func (s *Session) ensureAuthenticated(auth sshgate.AuthContext) error {
 			s.term.Write("\x1b[1;31m初始化 HTTP 客户端失败: " + err.Error() + "\x1b[m\n")
 			_ = s.term.Flush()
 			return err
+		}
+	}
+
+	// Direct local TTY mode: try seamless encrypted-vault session resume first
+	// unless -switch-account was requested.
+	if s.authMethod == "direct" && s.vault != nil && !s.cfg.SwitchAccount {
+		if resumed, prefill := s.tryDirectVaultResume(); resumed {
+			return s.checkStage()
+		} else if prefill != "" && s.contact == "" {
+			s.contact = prefill
 		}
 	}
 
@@ -198,6 +208,60 @@ func (s *Session) ensureAuthenticated(auth sshgate.AuthContext) error {
 	return fmt.Errorf("too many login attempts")
 }
 
+func (s *Session) tryDirectVaultResume() (resumed bool, prefillContact string) {
+	var candidates []vault.Account
+	if acctName := strings.TrimSpace(s.cfg.Account); acctName != "" {
+		if a, err := s.vault.GetAccount(acctName); err == nil && a != nil {
+			candidates = append(candidates, *a)
+		} else {
+			prefillContact = acctName
+		}
+	} else if accts, err := s.vault.ListAccounts(); err == nil {
+		candidates = accts
+	}
+
+	now := time.Now()
+	for _, a := range candidates {
+		if prefillContact == "" {
+			if a.Contact != "" {
+				prefillContact = a.Contact
+			} else {
+				prefillContact = a.SSHUser
+			}
+		}
+		if a.SessionToken == "" {
+			continue
+		}
+		if a.SessionExpiresAt != nil && now.After(*a.SessionExpiresAt) {
+			continue
+		}
+		probe, err := bbs.NewClient(s.cfg.BaseURL, s.cfg.UserAgent, s.cfg.ExtraCookie, s.cfg.ResolveAddr)
+		if err != nil {
+			continue
+		}
+		probe.SetSessionCookie(a.SessionCookieName, a.SessionToken)
+		viewer, err := probe.Session(s.ctx)
+		if err != nil || viewer == nil || viewer.Stage != "bbs" {
+			continue
+		}
+		s.client = probe
+		s.viewer = viewer
+		s.sshUser = a.SSHUser
+		if a.Contact != "" {
+			s.contact = a.Contact
+		} else {
+			s.contact = a.SSHUser
+		}
+		s.authMethod = "direct-vault"
+		if a.Encoding != "" {
+			s.term.SetEncoding(a.Encoding)
+		}
+		s.persistSession("")
+		return true, prefillContact
+	}
+	return false, prefillContact
+}
+
 func (s *Session) promptOTP(passwordToStore string) error {
 	rows, _ := s.term.Size()
 	row := rows - 3
@@ -276,6 +340,10 @@ func (s *Session) showLoginSummary() {
 
 	var authDesc string
 	switch s.authMethod {
+	case "direct-vault":
+		authDesc = "本地终端直连（复用加密 Vault 会话）"
+	case "direct":
+		authDesc = "本地终端直连"
 	case "publickey":
 		authDesc = "SSH 公钥认证（复用加密 Vault 会话）"
 	case "password":

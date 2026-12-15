@@ -81,7 +81,7 @@ func TestFullTermEndToEndFlow(t *testing.T) {
 				Paging: bbs.Paging{Page: 1, Pages: 1, Total: 1, Size: 20},
 				Items: []bbs.BoardListItem{{
 					TopicID: 500, PostID: 5001, Seq: 1, Title: "未名湖第一场雪",
-					Author: bbs.AuthorView{Kind: "member", UID: &uid, Nickname: "湖畔行人"},
+					Author:    bbs.AuthorView{Kind: "member", UID: &uid, Nickname: "湖畔行人"},
 					CreatedAt: time.Now().Format(time.RFC3339), Unread: true, ReplyCount: 2,
 				}},
 			}
@@ -94,8 +94,8 @@ func TestFullTermEndToEndFlow(t *testing.T) {
 				Paging: bbs.Paging{Page: 1, Pages: 1, Total: 1, Size: 20},
 				Posts: []bbs.PostView{{
 					ID: 5001, TopicID: 500, Floor: 1, IsTopic: true, Title: "未名湖第一场雪",
-					HTML: `<p>今天雪真大，<span style="color:#ff0000">真好看</span>！</p>`,
-					Author: bbs.AuthorView{Kind: "member", UID: &uid, Nickname: "湖畔行人", Level: 6},
+					HTML:      `<p>今天雪真大，<span style="color:#ff0000">真好看</span>！</p>`,
+					Author:    bbs.AuthorView{Kind: "member", UID: &uid, Nickname: "湖畔行人", Level: 6},
 					CreatedAt: time.Now().Format(time.RFC3339), IPRegion: "北京", CanReply: true,
 				}},
 			}
@@ -326,4 +326,112 @@ func TestBoardAutocompleteHelpers(t *testing.T) {
 	if len(m2) != 1 || m2[0].Slug != "Triangle" {
 		t.Fatalf("Chinese substring match failed: %+v", m2)
 	}
+}
+
+func TestDirectModeVaultAutoResume(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/api/session", func(w http.ResponseWriter, r *http.Request) {
+		ck, err := r.Cookie("__Host-bbs_session")
+		if err != nil || ck.Value == "" {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"uid":       7,
+			"nickname":  "DirectUser",
+			"stage":     "bbs",
+			"level":     3,
+			"postCount": 5,
+			"unread":    0,
+		})
+	})
+	mux.HandleFunc("/api/hot/topics", func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{"topics": []any{}})
+	})
+	mux.HandleFunc("/api/home", func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{"topTen": []any{}})
+	})
+	mux.HandleFunc("/api/me/login-events", func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{"items": []any{}})
+	})
+
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	tmp := t.TempDir()
+	v, err := vault.Create(filepath.Join(tmp, "vault.db"), []byte("direct-test-vault"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer v.Close()
+	exp := time.Now().Add(24 * time.Hour)
+	if err := v.SaveSession("directuser", "directuser", 7, "DirectUser", "__Host-bbs_session", strings.Repeat("b", 32), &exp, "utf-8"); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg := config.Default()
+	cfg.BaseURL = srv.URL
+
+	cServer, cClient := net.Pipe()
+	term := termio.NewTerminal(cServer, "utf-8")
+
+	var outBuf bytes.Buffer
+	var outMu sync.Mutex
+	readDone := make(chan struct{})
+	go func() {
+		defer close(readDone)
+		buf := make([]byte, 4096)
+		for {
+			n, err := cClient.Read(buf)
+			if n > 0 {
+				outMu.Lock()
+				outBuf.Write(buf[:n])
+				outMu.Unlock()
+			}
+			if err != nil {
+				return
+			}
+		}
+	}()
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		defer cServer.Close()
+		Run(context.Background(), cfg, v, term, sshgate.AuthContext{
+			AuthMethod:   "direct",
+			PreferredEnc: "utf-8",
+		})
+	}()
+
+	waitFor := func(substr string) {
+		deadline := time.Now().Add(3 * time.Second)
+		for time.Now().Before(deadline) {
+			outMu.Lock()
+			s := codec.StripANSI(outBuf.String())
+			outMu.Unlock()
+			if strings.Contains(s, substr) {
+				return
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+		t.Fatalf("timed out waiting for %q", substr)
+	}
+
+	// Should auto-resume directly into welcome screen without password prompt!
+	waitFor("DirectUser")
+	waitFor("本地终端直连（复用加密 Vault 会话）")
+	_, _ = cClient.Write([]byte(" "))
+	waitFor("★ 主选单 ★")
+	_, _ = cClient.Write([]byte("G\r"))
+	waitFor("您真的要离开北大未名站吗")
+	_, _ = cClient.Write([]byte("3\r"))
+
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("direct session did not exit cleanly")
+	}
+	_ = cClient.Close()
+	<-readDone
 }

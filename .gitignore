@@ -1,6 +1,7 @@
 /bdwmtimegate
 /bin/
 /dist/
+/THIRD_PARTY_NOTICES
 *.db
 *.db-wal
 *.db-shm

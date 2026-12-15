@@ -14,8 +14,11 @@ import (
 type Mode string
 
 const (
+	// ModeDirect attaches directly to the current interactive terminal (raw TTY)
+	// without opening any network port or requiring an SSH client hop.
+	ModeDirect Mode = "direct"
 	// ModeLocal binds loopback addresses by default so HTTP traffic originates
-	// directly from the user's own machine and IP address.
+	// directly from the user's own machine and IP address (for vintage SSH/Telnet clients).
 	ModeLocal Mode = "local"
 	// ModeServer allows non-loopback SSH listeners for multi-user or remote
 	// self-hosted gateways. Telnet stays disabled unless explicitly forced.
@@ -41,6 +44,9 @@ type Config struct {
 	ExtraCookie       string
 	ResolveAddr       string // optional host:port dial override while keeping strict TLS SNI/cert checks
 	SkipIntro         bool   // skip classic nostalgia gate welcome & Top-10 intro screens
+	Account           string // optional saved vault account name for direct TTY auto-resume
+	SwitchAccount     bool   // skip direct TTY vault auto-resume and open fresh login prompt
+	LogFile           string // optional log output path (direct mode discards stderr logs by default)
 }
 
 // DefaultDataDir returns the XDG/user data directory for bdwmtimegate.
@@ -55,11 +61,11 @@ func DefaultDataDir() string {
 	return filepath.Join(home, ".local", "share", "bdwmtimegate")
 }
 
-// Default returns safe local-first defaults.
+// Default returns safe standalone direct-TTY defaults.
 func Default() Config {
 	dataDir := DefaultDataDir()
 	return Config{
-		Mode:            ModeLocal,
+		Mode:            ModeDirect,
 		BaseURL:         "https://bbs.pku.edu.cn",
 		SSHAddr:         "127.0.0.1:2222",
 		TelnetAddr:      "127.0.0.1:2323",
@@ -70,14 +76,14 @@ func Default() Config {
 		PassFile:        filepath.Join(dataDir, "vault.pass"),
 		StorePasswords:  false,
 		DefaultEncoding: "utf-8",
-		UserAgent:       "bdwmtimegate/0.1 (PKU BDWM Term Gateway)",
+		UserAgent:       "bdwmtimegate/1.0 (PKU BDWM Term Gateway)",
 	}
 }
 
 // Validate checks configuration consistency and refuses unsafe combinations.
 func (c *Config) Validate() error {
-	if c.Mode != ModeLocal && c.Mode != ModeServer {
-		return fmt.Errorf("invalid mode %q: expected local or server", c.Mode)
+	if c.Mode != ModeDirect && c.Mode != ModeLocal && c.Mode != ModeServer {
+		return fmt.Errorf("invalid mode %q: expected direct, local, or server", c.Mode)
 	}
 	u, err := url.Parse(strings.TrimRight(c.BaseURL, "/"))
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
@@ -95,16 +101,18 @@ func (c *Config) Validate() error {
 		return fmt.Errorf("unsupported default encoding %q (use utf-8 or gb18030)", c.DefaultEncoding)
 	}
 
-	if c.SSHAddr == "" && !c.EnableTelnet {
-		return errors.New("at least one listener (SSH or Telnet) must be enabled")
-	}
-	if c.Mode == ModeLocal {
-		if c.SSHAddr != "" && !IsLoopbackAddr(c.SSHAddr) {
-			return fmt.Errorf("local mode refuses non-loopback SSH address %q (use -mode server if intentional)", c.SSHAddr)
+	if c.Mode != ModeDirect {
+		if c.SSHAddr == "" && !c.EnableTelnet {
+			return errors.New("at least one listener (SSH or Telnet) must be enabled")
 		}
-	}
-	if c.EnableTelnet && c.TelnetAddr != "" && !IsLoopbackAddr(c.TelnetAddr) && !c.AllowRemoteTelnet {
-		return fmt.Errorf("plaintext Telnet refuses non-loopback address %q without -allow-remote-telnet", c.TelnetAddr)
+		if c.Mode == ModeLocal {
+			if c.SSHAddr != "" && !IsLoopbackAddr(c.SSHAddr) {
+				return fmt.Errorf("local mode refuses non-loopback SSH address %q (use -mode server if intentional)", c.SSHAddr)
+			}
+		}
+		if c.EnableTelnet && c.TelnetAddr != "" && !IsLoopbackAddr(c.TelnetAddr) && !c.AllowRemoteTelnet {
+			return fmt.Errorf("plaintext Telnet refuses non-loopback address %q without -allow-remote-telnet", c.TelnetAddr)
+		}
 	}
 	if c.DataDir == "" {
 		c.DataDir = DefaultDataDir()
