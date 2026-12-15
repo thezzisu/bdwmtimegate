@@ -52,6 +52,8 @@ func (s *Session) runBoardHighlights(slug, boardName string, dirID int) {
 					s.readHighlightDoc(e.ID)
 				}
 			}
+		case "search":
+			s.runSearchScope(slug, 0, "highlights")
 		}
 	}
 }
@@ -100,6 +102,8 @@ func (s *Session) runUserCorpus(uid, dirID int) {
 					s.readHighlightDoc(e.ID)
 				}
 			}
+		case "search":
+			s.runSearchScope("", uid, "highlights")
 		}
 	}
 }
@@ -119,7 +123,7 @@ func (s *Session) showHighlightList(title string, entries []bbs.HighlightEntry, 
 		s.term.Clear()
 		s.term.DrawHeadline(title, s.headlineMiddle(), fmt.Sprintf("%d/%d页", paging.Page, paging.Pages))
 		s.term.Move(1, 0)
-		s.term.WriteRaw("  返回[\x1b[1;32m←,q\x1b[m] 进入/阅读[\x1b[1;32m→,Enter\x1b[m] 翻页[\x1b[1;32mP,N\x1b[m]")
+		s.term.WriteRaw("  返回[\x1b[1;32m←,q\x1b[m] 进入/阅读[\x1b[1;32m→,Enter\x1b[m] 搜索[\x1b[1;32m/\x1b[m] 翻页[\x1b[1;32mP,N\x1b[m]")
 		s.term.Move(2, 0)
 		s.term.WriteRaw("\x1b[1;44;37m" + codec.PadRight("  编号  类型   标  题                                       更新日期", tc) + "\x1b[m")
 
@@ -189,6 +193,8 @@ func (s *Session) showHighlightList(title string, entries []bbs.HighlightEntry, 
 				if pos < len(entries)-1 {
 					pos++
 				}
+			case '/':
+				return "search", pos, paging.Page
 			case 'P':
 				if paging.Page > 1 {
 					return "page", 0, paging.Page - 1

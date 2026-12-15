@@ -608,26 +608,49 @@ func (c *Client) MarkAllNotificationsRead(ctx context.Context) error {
 	return c.doJSON(ctx, http.MethodPost, "/api/notifications/read-all", map[string]any{}, nil, nil)
 }
 
-func (c *Client) Search(ctx context.Context, query, searchType, boardSlug, author string, page int) (*SearchResults, error) {
+// SearchOptions configures a /api/search request.
+type SearchOptions struct {
+	Query     string
+	Type      string // "posts", "boards", "highlights", "users"
+	BoardSlug string
+	Author    string
+	CorpusUID int
+	Page      int
+}
+
+func (c *Client) SearchWithOptions(ctx context.Context, opts SearchOptions) (*SearchResults, error) {
 	q := url.Values{}
-	q.Set("q", query)
-	if searchType != "" {
-		q.Set("type", searchType)
+	q.Set("q", opts.Query)
+	if opts.Type != "" {
+		q.Set("type", opts.Type)
 	}
-	if boardSlug != "" {
-		q.Set("board", boardSlug)
+	if opts.BoardSlug != "" {
+		q.Set("board", opts.BoardSlug)
 	}
-	if author != "" {
-		q.Set("author", author)
+	if opts.Author != "" {
+		q.Set("author", opts.Author)
 	}
-	if page > 1 {
-		q.Set("page", strconv.Itoa(page))
+	if opts.CorpusUID > 0 {
+		q.Set("corpus", strconv.Itoa(opts.CorpusUID))
+	}
+	if opts.Page > 1 {
+		q.Set("page", strconv.Itoa(opts.Page))
 	}
 	var out SearchResults
 	if err := c.doJSON(ctx, http.MethodGet, "/api/search?"+q.Encode(), nil, &out, nil); err != nil {
 		return nil, err
 	}
 	return &out, nil
+}
+
+func (c *Client) Search(ctx context.Context, query, searchType, boardSlug, author string, page int) (*SearchResults, error) {
+	return c.SearchWithOptions(ctx, SearchOptions{
+		Query:     query,
+		Type:      searchType,
+		BoardSlug: boardSlug,
+		Author:    author,
+		Page:      page,
+	})
 }
 
 func (c *Client) Suggest(ctx context.Context, query string) (*SearchSuggestions, error) {

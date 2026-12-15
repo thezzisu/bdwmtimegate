@@ -441,3 +441,165 @@ func TestDirectModeVaultAutoResume(t *testing.T) {
 	_ = cClient.Close()
 	<-readDone
 }
+
+func TestSearchScopePreservationErrorsAndCorpus(t *testing.T) {
+	var (
+		mu   sync.Mutex
+		reqs []string
+	)
+	mux := http.NewServeMux()
+	mux.HandleFunc("/api/boards", func(w http.ResponseWriter, r *http.Request) {
+		sec := r.URL.Query().Get("section")
+		if sec == "" {
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"sections": []map[string]any{{"id": 1, "slug": "s1", "name": "分区"}},
+			})
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"groups": []map[string]any{{
+				"name": "G1",
+				"boards": []map[string]any{{
+					"id": 1, "slug": "Travel", "name": "旅游出行",
+				}},
+			}},
+		})
+	})
+	mux.HandleFunc("/api/search", func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		mu.Lock()
+		reqs = append(reqs, q.Get("type")+"|"+q.Get("q")+"|"+q.Get("board")+"|"+q.Get("corpus"))
+		mu.Unlock()
+		if (q.Get("type") == "posts" || q.Get("type") == "highlights") && len([]rune(q.Get("q"))) < 2 {
+			w.WriteHeader(http.StatusBadRequest)
+			_ = json.NewEncoder(w).Encode(map[string]any{"message": "请至少输入 2 个字"})
+			return
+		}
+		if q.Get("type") == "highlights" && q.Get("board") == "" && q.Get("corpus") == "" {
+			w.WriteHeader(http.StatusBadRequest)
+			_ = json.NewEncoder(w).Encode(map[string]any{"message": "精华区内容请在版面或个人文集内搜索"})
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"page": 1, "pages": 1, "total": 1, "searched": true,
+			"posts":      []map[string]any{{"topicId": 1, "boardName": "旅游出行", "title": "帖子结果", "author": map[string]any{"nickname": "u"}}},
+			"boards":     []map[string]any{{"id": 1, "slug": "Travel", "name": "旅游出行", "postCount": 10}},
+			"highlights": []map[string]any{{"id": 9, "kind": "document", "title": "精华结果"}},
+		})
+	})
+
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	client, err := bbs.NewClient(srv.URL, "test", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Global search: 1-char query gets 400 (stays on search screen), switch to 2 (boards) succeeds,
+	//    then press / to enter 2-char query, switch to 3 (highlights, picks Travel), switch back to 1 (posts) -> MUST have empty board!
+	cServer, cClient := net.Pipe()
+	term := termio.NewTerminal(cServer, "utf-8")
+	var outBuf bytes.Buffer
+	var outMu sync.Mutex
+	readDone := make(chan struct{})
+	go func() {
+		defer close(readDone)
+		buf := make([]byte, 4096)
+		for {
+			n, err := cClient.Read(buf)
+			if n > 0 {
+				outMu.Lock()
+				outBuf.Write(buf[:n])
+				outMu.Unlock()
+			}
+			if err != nil {
+				return
+			}
+		}
+	}()
+
+	s := &Session{
+		ctx:       context.Background(),
+		cfg:       config.Default(),
+		term:      term,
+		client:    client,
+		viewer:    &bbs.Viewer{Nickname: "tester", Stage: "bbs"},
+		loginTime: time.Now(),
+	}
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		s.runSearch("")
+		s.runSearchScope("", 42, "highlights")
+		_ = cServer.Close()
+	}()
+
+	waitFor := func(substr string) {
+		deadline := time.Now().Add(3 * time.Second)
+		for time.Now().Before(deadline) {
+			outMu.Lock()
+			txt := codec.StripANSI(outBuf.String())
+			outMu.Unlock()
+			if strings.Contains(txt, substr) {
+				return
+			}
+			time.Sleep(15 * time.Millisecond)
+		}
+		t.Fatalf("timed out waiting for %q", substr)
+	}
+	send := func(b string) {
+		_, _ = cClient.Write([]byte(b))
+		time.Sleep(40 * time.Millisecond)
+	}
+
+	waitFor("全站搜索关键字")
+	send("北\r")
+	waitFor("请至少输入 2 个字")
+	send("2")
+	waitFor("旅游出行")
+	send("/")
+	send("大\r") // initial was "北", appending "大" -> "北大"
+	waitFor("[搜索: 北大 (版面)]")
+	send("3")
+	waitFor("[选择讨论区]")
+	send("Travel\r")
+	waitFor("精华结果")
+	send("1")
+	waitFor("帖子结果")
+	send("q")
+
+	// 2. Corpus search directly sends corpus=42.
+	waitFor("个人文集搜索关键字")
+	send("文集\r")
+	waitFor("[搜索: 文集 (文集)]")
+	send("q")
+
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("search test did not exit")
+	}
+	_ = cClient.Close()
+	<-readDone
+
+	mu.Lock()
+	defer mu.Unlock()
+	want := []string{
+		"posts|北||",
+		"boards|北||",
+		"boards|北大||",
+		"highlights|北大|Travel|",
+		"posts|北大||",
+		"highlights|文集||42",
+	}
+	if len(reqs) != len(want) {
+		t.Fatalf("search requests = %v, want %v", reqs, want)
+	}
+	for i := range want {
+		if reqs[i] != want[i] {
+			t.Errorf("req[%d] = %q, want %q", i, reqs[i], want[i])
+		}
+	}
+}
