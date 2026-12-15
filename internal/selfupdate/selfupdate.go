@@ -35,6 +35,30 @@ const (
 
 var validTagRE = regexp.MustCompile(`^v[0-9A-Za-z][0-9A-Za-z._+-]*$`)
 
+// Stage identifies the current phase of a self-update run.
+type Stage string
+
+const (
+	StageChecking    Stage = "checking"
+	StageResolved    Stage = "resolved"
+	StageChecksum    Stage = "checksum"
+	StageDownloading Stage = "downloading"
+	StageVerifying   Stage = "verifying"
+	StageVerified    Stage = "verified"
+	StageInstalling  Stage = "installing"
+)
+
+// ProgressEvent reports real-time progress during Run.
+type ProgressEvent struct {
+	Stage          Stage
+	CurrentVersion string
+	TargetVersion  string
+	AssetName      string
+	Downloaded     int64
+	Total          int64 // -1 when unknown
+	SHA256Prefix   string
+}
+
 // Options configures a self-update check or execution.
 type Options struct {
 	CurrentVersion string
@@ -46,6 +70,7 @@ type Options struct {
 	GOARCH         string
 	Executable     string
 	HTTPClient     *http.Client
+	OnProgress     func(ProgressEvent)
 }
 
 // Result describes the outcome of a self-update check or execution.
@@ -117,11 +142,22 @@ func Run(ctx context.Context, opts Options) (Result, error) {
 		client = &http.Client{Timeout: 5 * time.Minute}
 	}
 
+	emit := func(ev ProgressEvent) {
+		if opts.OnProgress != nil {
+			opts.OnProgress(ev)
+		}
+	}
+
 	var (
 		targetTag string
 		err       error
 	)
 	explicitVersion := strings.TrimSpace(opts.TargetVersion) != ""
+	emit(ProgressEvent{
+		Stage:          StageChecking,
+		CurrentVersion: opts.CurrentVersion,
+		TargetVersion:  opts.TargetVersion,
+	})
 	if explicitVersion {
 		targetTag, err = normalizeTag(opts.TargetVersion)
 		if err != nil {
@@ -151,6 +187,13 @@ func Run(ctx context.Context, opts Options) (Result, error) {
 		res.UpdateAvailable = !ok || cmp < 0
 	}
 
+	emit(ProgressEvent{
+		Stage:          StageResolved,
+		CurrentVersion: opts.CurrentVersion,
+		TargetVersion:  targetTag,
+		AssetName:      asset.archiveName,
+	})
+
 	if opts.CheckOnly {
 		return res, nil
 	}
@@ -176,6 +219,12 @@ func Run(ctx context.Context, opts Options) (Result, error) {
 	}
 
 	downloadBase := opts.BaseURL + "/releases/download/" + url.PathEscape(targetTag)
+	emit(ProgressEvent{
+		Stage:          StageChecksum,
+		CurrentVersion: opts.CurrentVersion,
+		TargetVersion:  targetTag,
+		AssetName:      asset.archiveName,
+	})
 	expectedDigest, err := fetchExpectedSHA256(ctx, client, downloadBase+"/checksums.txt", asset.archiveName, opts.CurrentVersion)
 	if err != nil {
 		return Result{}, err
@@ -188,9 +237,16 @@ func Run(ctx context.Context, opts Options) (Result, error) {
 	defer os.RemoveAll(tmpDir)
 
 	archivePath := filepath.Join(tmpDir, asset.archiveName)
-	if err := downloadAndVerify(ctx, client, downloadBase+"/"+url.PathEscape(asset.archiveName), archivePath, expectedDigest, opts.CurrentVersion); err != nil {
+	if err := downloadAndVerify(ctx, client, downloadBase+"/"+url.PathEscape(asset.archiveName), archivePath, asset.archiveName, targetTag, expectedDigest, opts.CurrentVersion, emit); err != nil {
 		return Result{}, err
 	}
+
+	emit(ProgressEvent{
+		Stage:          StageInstalling,
+		CurrentVersion: opts.CurrentVersion,
+		TargetVersion:  targetTag,
+		AssetName:      asset.archiveName,
+	})
 
 	stagedFile, err := os.CreateTemp(filepath.Dir(exePath), ".bdwmtimegate-update-*")
 	if err != nil {
@@ -309,7 +365,33 @@ func fetchExpectedSHA256(ctx context.Context, client *http.Client, checksumsURL,
 	return nil, fmt.Errorf("checksum entry not found for %s", archiveName)
 }
 
-func downloadAndVerify(ctx context.Context, client *http.Client, archiveURL, destPath string, expectedDigest []byte, currentVersion string) error {
+type progressWriter struct {
+	written  int64
+	lastEmit time.Time
+	onUpdate func(int64)
+}
+
+func (p *progressWriter) Write(b []byte) (int, error) {
+	n := len(b)
+	p.written += int64(n)
+	now := time.Now()
+	if p.onUpdate != nil && (p.lastEmit.IsZero() || now.Sub(p.lastEmit) >= 50*time.Millisecond) {
+		p.lastEmit = now
+		p.onUpdate(p.written)
+	}
+	return n, nil
+}
+
+func downloadAndVerify(ctx context.Context, client *http.Client, archiveURL, destPath, assetName, targetTag string, expectedDigest []byte, currentVersion string, emit func(ProgressEvent)) error {
+	emit(ProgressEvent{
+		Stage:          StageDownloading,
+		CurrentVersion: currentVersion,
+		TargetVersion:  targetTag,
+		AssetName:      assetName,
+		Downloaded:     0,
+		Total:          -1,
+	})
+
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, archiveURL, nil)
 	if err != nil {
 		return err
@@ -326,12 +408,34 @@ func downloadAndVerify(ctx context.Context, client *http.Client, archiveURL, des
 		return fmt.Errorf("download release archive: HTTP %d from %s", resp.StatusCode, archiveURL)
 	}
 
+	total := resp.ContentLength
+	emit(ProgressEvent{
+		Stage:          StageDownloading,
+		CurrentVersion: currentVersion,
+		TargetVersion:  targetTag,
+		AssetName:      assetName,
+		Downloaded:     0,
+		Total:          total,
+	})
+
 	f, err := os.Create(destPath)
 	if err != nil {
 		return fmt.Errorf("create temp archive: %w", err)
 	}
 	h := sha256.New()
-	n, copyErr := io.Copy(io.MultiWriter(f, h), io.LimitReader(resp.Body, maxArchiveBytes+1))
+	pw := &progressWriter{
+		onUpdate: func(written int64) {
+			emit(ProgressEvent{
+				Stage:          StageDownloading,
+				CurrentVersion: currentVersion,
+				TargetVersion:  targetTag,
+				AssetName:      assetName,
+				Downloaded:     written,
+				Total:          total,
+			})
+		},
+	}
+	n, copyErr := io.Copy(io.MultiWriter(f, h, pw), io.LimitReader(resp.Body, maxArchiveBytes+1))
 	closeErr := f.Close()
 	if copyErr != nil {
 		return fmt.Errorf("write release archive: %w", copyErr)
@@ -343,10 +447,37 @@ func downloadAndVerify(ctx context.Context, client *http.Client, archiveURL, des
 		return fmt.Errorf("release archive exceeds maximum allowed size (%d bytes)", maxArchiveBytes)
 	}
 
+	emit(ProgressEvent{
+		Stage:          StageDownloading,
+		CurrentVersion: currentVersion,
+		TargetVersion:  targetTag,
+		AssetName:      assetName,
+		Downloaded:     n,
+		Total:          total,
+	})
+
+	emit(ProgressEvent{
+		Stage:          StageVerifying,
+		CurrentVersion: currentVersion,
+		TargetVersion:  targetTag,
+		AssetName:      assetName,
+		Downloaded:     n,
+		Total:          total,
+	})
+
 	actual := h.Sum(nil)
 	if subtle.ConstantTimeCompare(actual, expectedDigest) != 1 {
 		return fmt.Errorf("checksum mismatch: expected %x, got %x", expectedDigest, actual)
 	}
+	emit(ProgressEvent{
+		Stage:          StageVerified,
+		CurrentVersion: currentVersion,
+		TargetVersion:  targetTag,
+		AssetName:      assetName,
+		Downloaded:     n,
+		Total:          total,
+		SHA256Prefix:   fmt.Sprintf("%x", actual)[:12],
+	})
 	return nil
 }
 

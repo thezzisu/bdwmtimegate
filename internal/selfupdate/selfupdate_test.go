@@ -313,3 +313,69 @@ func TestRunInvalidTagAndUnsupportedPlatform(t *testing.T) {
 		t.Fatalf("expected unsupported platform error, got %v", err)
 	}
 }
+
+func TestRunEmitsProgressStages(t *testing.T) {
+	t.Parallel()
+	payload := bytes.Repeat([]byte("A"), 128*1024)
+	archive := buildTarGz(t, map[string][]byte{
+		"bdwmtimegate": payload,
+	})
+	srv := newMockReleaseServer(t, "v1.0.2", map[string][]byte{
+		"bdwmtimegate_1.0.2_linux_amd64.tar.gz": archive,
+	}, "")
+
+	tmp := t.TempDir()
+	exe := filepath.Join(tmp, "bdwmtimegate")
+	if err := os.WriteFile(exe, []byte("old"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	var stages []Stage
+	var maxDownloaded int64
+	var shaPrefix string
+	res, err := Run(context.Background(), Options{
+		CurrentVersion: "v1.0.1",
+		BaseURL:        srv.URL,
+		GOOS:           "linux",
+		GOARCH:         "amd64",
+		Executable:     exe,
+		HTTPClient:     srv.Client(),
+		OnProgress: func(ev ProgressEvent) {
+			if len(stages) == 0 || stages[len(stages)-1] != ev.Stage {
+				stages = append(stages, ev.Stage)
+			}
+			if ev.Downloaded > maxDownloaded {
+				maxDownloaded = ev.Downloaded
+			}
+			if ev.SHA256Prefix != "" {
+				shaPrefix = ev.SHA256Prefix
+			}
+		},
+	})
+	if err != nil || !res.Updated {
+		t.Fatalf("Run failed: res=%+v err=%v", res, err)
+	}
+	wantStages := []Stage{
+		StageChecking,
+		StageResolved,
+		StageChecksum,
+		StageDownloading,
+		StageVerifying,
+		StageVerified,
+		StageInstalling,
+	}
+	if len(stages) != len(wantStages) {
+		t.Fatalf("stages = %v, want %v", stages, wantStages)
+	}
+	for i := range wantStages {
+		if stages[i] != wantStages[i] {
+			t.Errorf("stage[%d] = %q, want %q", i, stages[i], wantStages[i])
+		}
+	}
+	if maxDownloaded != int64(len(archive)) {
+		t.Errorf("maxDownloaded = %d, want %d", maxDownloaded, len(archive))
+	}
+	if len(shaPrefix) != 12 {
+		t.Errorf("shaPrefix = %q, want 12 hex chars", shaPrefix)
+	}
+}

@@ -25,7 +25,7 @@ func runUpgrade(args []string) int {
 		baseURL       string
 	)
 	fs.BoolVar(&checkOnly, "check", false, "Check whether a newer release is available without installing")
-	fs.StringVar(&targetVersion, "version", "", "Install a specific release version (e.g. v1.0.0)")
+	fs.StringVar(&targetVersion, "version", "", "Install a specific release version (e.g. v1.0.1)")
 	fs.BoolVar(&force, "force", false, "Reinstall even if the current version already matches")
 	fs.BoolVar(&jsonOut, "json", false, "Output result as JSON")
 	fs.StringVar(&baseURL, "base-url", envOr("BDWMTIMEGATE_UPDATE_BASE_URL", ""), "Override release repository base URL")
@@ -50,15 +50,23 @@ func runUpgrade(args []string) int {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
+	ui := newUpgradeUI(os.Stderr, jsonOut)
+	defer ui.Close()
+
 	res, err := selfupdate.Run(ctx, selfupdate.Options{
 		CurrentVersion: version,
 		TargetVersion:  targetVersion,
 		CheckOnly:      checkOnly,
 		Force:          force,
 		BaseURL:        baseURL,
+		OnProgress:     ui.OnProgress,
 	})
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "error: %v\n", err)
+		if jsonOut {
+			fmt.Fprintf(os.Stderr, "error: %v\n", err)
+		} else {
+			ui.PrintError(err)
+		}
 		return 1
 	}
 
@@ -72,15 +80,6 @@ func runUpgrade(args []string) int {
 		return 0
 	}
 
-	switch {
-	case res.Updated:
-		fmt.Fprintf(os.Stdout, "Updated bdwmtimegate: %s -> %s (%s)\n", res.CurrentVersion, res.TargetVersion, res.Executable)
-	case checkOnly && res.UpdateAvailable:
-		fmt.Fprintf(os.Stdout, "Update available: %s -> %s\n", res.CurrentVersion, res.TargetVersion)
-	case checkOnly:
-		fmt.Fprintf(os.Stdout, "bdwmtimegate is up to date (%s)\n", res.CurrentVersion)
-	default:
-		fmt.Fprintf(os.Stdout, "bdwmtimegate is already up to date (%s)\n", res.CurrentVersion)
-	}
+	ui.PrintResult(res, checkOnly)
 	return 0
 }
