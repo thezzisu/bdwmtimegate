@@ -1,0 +1,10 @@
+/bdwmtimegate
+/bin/
+/dist/
+*.db
+*.db-wal
+*.db-shm
+*.unlock
+*.pass
+ssh_host_*
+.env
